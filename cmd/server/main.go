@@ -81,11 +81,10 @@ func main() {
 	syncRunRepo := recon.NewSyncRunRepository(pools.Recon)
 	backfillRepo := recon.NewBackfillRepository(pools.Recon)
 	sysOrdersRepo := sys.NewOrdersRepository(pools.Sys)
-	settingsRepo := sys.NewSettingsRepository(pools.Sys, cfg)
 
 	// Integrations
-	flipClient := flip.NewClient(cfg, settingsRepo)
-	notifier := easywa.NewClient(cfg.DisableNotifications, settingsRepo, logger)
+	flipClient := flip.NewClient(cfg, cfg)
+	notifier := easywa.NewClient(cfg.DisableNotifications, cfg, logger)
 
 	// Services
 	clk := clock.RealClock{}

@@ -54,13 +54,13 @@ type SysSearchOrder struct {
 	PaidAt    *string `json:"paid_at"`
 }
 
-// FlipSetting stores Flip API credentials loaded from env or app_settings.
+// FlipSetting stores Flip API credentials loaded from environment variables.
 type FlipSetting struct {
 	APIKey        string `json:"api_key"`
 	ForwardSecret string `json:"forward_secret"`
 }
 
-// EasyWASetting stores EasyWA notification credentials loaded from env or app_settings.
+// EasyWASetting stores EasyWA notification credentials loaded from environment variables.
 type EasyWASetting struct {
 	Email     string `json:"email"`
 	SecretKey string `json:"secret_key"`

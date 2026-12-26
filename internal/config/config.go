@@ -81,6 +81,9 @@ func Load() (Config, error) {
 
 // Validate checks required runtime configuration values.
 // AdminSecret is intentionally not required here so HTTP auth middleware can fail closed with 503.
+// EASYWA_* variables are intentionally not required here so the server and check-conn can start
+// when DISABLE_NOTIFICATIONS=true or EasyWA credentials are omitted; GetEasyWASetting returns nil
+// and easywa.Client logs a warning and skips sending.
 func (c Config) Validate() error {
 	var errs []error
 	if c.ReconDBDSN == "" {
@@ -88,6 +91,12 @@ func (c Config) Validate() error {
 	}
 	if c.SysDBDSN == "" {
 		errs = append(errs, errors.New("SYS_DB_DSN is required"))
+	}
+	if strings.TrimSpace(c.FlipAPIKey) == "" {
+		errs = append(errs, errors.New("FLIP_API_KEY is required"))
+	}
+	if c.UsesFlipForwarder() && strings.TrimSpace(c.ForwardSecret) == "" {
+		errs = append(errs, errors.New("FORWARD_SECRET is required when FORWARD_URL is set and FLIP_DIRECT is false"))
 	}
 	if c.TransportMode != "http" && c.TransportMode != "stdio" {
 		errs = append(errs, fmt.Errorf("TRANSPORT_MODE must be 'http' or 'stdio', got %q", c.TransportMode))

@@ -9,7 +9,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/ezmeterai/mcp-go/internal/repository/sys"
+	"github.com/ezmeterai/mcp-go/internal/config"
 )
 
 const defaultEndpoint = "https://api.easywa.id/v2/send-group-async"
@@ -23,13 +23,13 @@ type Notifier interface {
 type Client struct {
 	endpoint             string
 	disableNotifications bool
-	settings             sys.SettingsProvider
+	settings             config.SettingsProvider
 	httpClient           *http.Client
 	logger               *slog.Logger
 }
 
 // NewClient creates an EasyWA client.
-func NewClient(disableNotifications bool, settings sys.SettingsProvider, logger *slog.Logger) *Client {
+func NewClient(disableNotifications bool, settings config.SettingsProvider, logger *slog.Logger) *Client {
 	if logger == nil {
 		logger = slog.Default()
 	}

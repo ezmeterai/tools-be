@@ -6,6 +6,8 @@ func setRequiredDBEnv(t *testing.T) {
 	t.Helper()
 	t.Setenv("RECON_DB_DSN", "user:pass@tcp(127.0.0.1:3306)/flip_recon")
 	t.Setenv("SYS_DB_DSN", "user:pass@tcp(127.0.0.1:3306)/ezmeterai_production")
+	t.Setenv("FLIP_API_KEY", "test-flip-key")
+	t.Setenv("FORWARD_SECRET", "")
 }
 
 func TestLoad_FlipDirectDefaults(t *testing.T) {
@@ -29,6 +31,7 @@ func TestLoad_ForwardURLDisablesFlipDirectByDefault(t *testing.T) {
 	setRequiredDBEnv(t)
 	t.Setenv("FORWARD_URL", "https://flip.ezmeterai.id/forward")
 	t.Setenv("FLIP_DIRECT", "")
+	t.Setenv("FORWARD_SECRET", "test-forward-secret")
 
 	cfg, err := Load()
 	if err != nil {

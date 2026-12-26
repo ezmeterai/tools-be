@@ -17,7 +17,6 @@ import (
 
 	"github.com/ezmeterai/mcp-go/internal/config"
 	"github.com/ezmeterai/mcp-go/internal/domain"
-	"github.com/ezmeterai/mcp-go/internal/repository/sys"
 )
 
 var (
@@ -44,8 +43,8 @@ type Client interface {
 
 // NewClient selects DirectClient when FORWARD_URL is empty or FLIP_DIRECT is true,
 // and falls back to ForwarderClient otherwise.
-func NewClient(cfg config.Config, settings sys.SettingsProvider) Client {
-	if strings.TrimSpace(cfg.ForwardURL) == "" || cfg.FlipDirect {
+func NewClient(cfg config.Config, settings config.SettingsProvider) Client {
+	if !cfg.UsesFlipForwarder() {
 		return NewDirectClient(cfg.FlipAPIBase, settings)
 	}
 	return NewForwarderClient(cfg.ForwardURL, cfg.FlipAPIBase, settings)
@@ -54,14 +53,14 @@ func NewClient(cfg config.Config, settings sys.SettingsProvider) Client {
 // DirectClient implements Client by calling FLIP_API_BASE directly over HTTP GET.
 type DirectClient struct {
 	flipAPIBase    string
-	settings       sys.SettingsProvider
+	settings       config.SettingsProvider
 	httpClient     *http.Client
 	maxRetries     int
 	retryBaseDelay time.Duration
 }
 
 // NewDirectClient creates a direct Flip API v3 client with a 45s timeout and 3 retries.
-func NewDirectClient(flipAPIBase string, settings sys.SettingsProvider) *DirectClient {
+func NewDirectClient(flipAPIBase string, settings config.SettingsProvider) *DirectClient {
 	return &DirectClient{
 		flipAPIBase: strings.TrimRight(strings.TrimSpace(flipAPIBase), "/"),
 		settings:    settings,
@@ -190,14 +189,14 @@ func buildSingleLinkPaymentsURL(flipAPIBase, linkID string) string {
 type ForwarderClient struct {
 	forwardEndpoint string
 	flipAPIBase     string
-	settings        sys.SettingsProvider
+	settings        config.SettingsProvider
 	httpClient      *http.Client
 	maxRetries      int
 	retryBaseDelay  time.Duration
 }
 
 // NewForwarderClient creates a Flip forwarder client with a 45s timeout and 3 retries.
-func NewForwarderClient(forwardURL, flipAPIBase string, settings sys.SettingsProvider) *ForwarderClient {
+func NewForwarderClient(forwardURL, flipAPIBase string, settings config.SettingsProvider) *ForwarderClient {
 	base := strings.TrimRight(strings.TrimSpace(forwardURL), "/")
 	endpoint := base
 	if !strings.HasSuffix(base, "/forward") {

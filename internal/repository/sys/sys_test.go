@@ -5,7 +5,6 @@ import (
 	"testing"
 
 	"github.com/DATA-DOG/go-sqlmock"
-	"github.com/ezmeterai/mcp-go/internal/config"
 	"github.com/jmoiron/sqlx"
 )
 
@@ -53,39 +52,6 @@ func TestSearchOrdersByKeys_ExecutesSeparateIndexedQueries(t *testing.T) {
 	if rows[0].LinkID == nil || *rows[0].LinkID != "987654321012345678" {
 		t.Fatalf("expected big int link_id preserved, got %v", rows[0].LinkID)
 	}
-	if err := mock.ExpectationsWereMet(); err != nil {
-		t.Fatalf("unmet expectations: %v", err)
-	}
-}
-
-func TestSettingsRepository_CacheAndEnvOverride(t *testing.T) {
-	db, mock := newMockSysDB(t)
-	repo := NewSettingsRepository(db, config.Config{
-		FlipAPIKey: "env-api-key",
-	})
-
-	// Expect DB query only once across multiple calls due to 300s TTL cache.
-	mock.ExpectQuery("SELECT value FROM app_settings WHERE `key` = \\? LIMIT 1").
-		WithArgs("flip").
-		WillReturnRows(sqlmock.NewRows([]string{"value"}).
-			AddRow(`{"api_key":"db-key","forward_secret":"db-secret"}`))
-
-	s1, err := repo.GetFlipSetting(context.Background())
-	if err != nil {
-		t.Fatalf("GetFlipSetting 1 error: %v", err)
-	}
-	if s1.APIKey != "env-api-key" || s1.ForwardSecret != "db-secret" {
-		t.Fatalf("unexpected flip setting: %+v", s1)
-	}
-
-	s2, err := repo.GetFlipSetting(context.Background())
-	if err != nil {
-		t.Fatalf("GetFlipSetting 2 error: %v", err)
-	}
-	if s2 != s1 {
-		t.Fatalf("expected cached setting %+v, got %+v", s1, s2)
-	}
-
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatalf("unmet expectations: %v", err)
 	}

@@ -87,7 +87,7 @@ Arsitektur dual-pool (`RECON_DB_DSN` & `SYS_DB_DSN`) memisahkan koneksi R/W reco
 2. **Opsi B: Schema `flip_recon` Terpisah di AWS RDS yang Sama + Dedicated DB User**
    - *Kelebihan:* Managed backup & HA oleh AWS RDS tanpa mengelola instance MySQL tambahan.
    - *Kekurangan:* Menambah IOPS/storage RDS produksi saat backfill atau sync massal.
-   - *Aturan Keamanan Wajib:* User `SYS_DB_DSN` tetap hanya diberi hak `SELECT` pada `ezmeterai_production.{orders,order_payments,payment_channels,app_settings}`, sedangkan user `RECON_DB_DSN` hanya diberi hak `SELECT, INSERT, UPDATE, DELETE` pada `flip_recon.*`.
+   - *Aturan Keamanan Wajib:* User `SYS_DB_DSN` tetap hanya diberi hak `SELECT` pada `ezmeterai_production.{orders,order_payments,payment_channels}`, sedangkan user `RECON_DB_DSN` hanya diberi hak `SELECT, INSERT, UPDATE, DELETE` pada `flip_recon.*`.
 
 ---
 
@@ -103,10 +103,11 @@ mcp-go/
 │       └── main.go                 # CLI migrasi snapshot D1 SQLite -> MySQL + verifikasi checksum
 ├── internal/
 │   ├── config/
-│   │   └── config.go               # Loader env, validasi fail-closed, defaults & bounds
+│   │   ├── config.go               # Loader env, validasi fail-closed, defaults & bounds
+│   │   └── settings.go             # Env-only SettingsProvider untuk kredensial Flip & EasyWA
 │   ├── domain/
 │   │   ├── flip.go                 # FlipPaymentItem, PgFlipPayment, FlexString/BigInt decoder
-│   │   ├── order.go                # SysOrder, PaymentChannel, AppSetting
+│   │   ├── order.go                # SysOrder, FlipSetting, EasyWASetting
 │   │   ├── reconcile.go            # DiscrepancyCategory, Severity, Run/Item, Diagnosis constants
 │   │   └── sync.go                 # SyncRun, SyncResult, BackfillJob
 │   ├── platform/
@@ -123,8 +124,7 @@ mcp-go/
 │   │   │   ├── sync_runs.go        # Create/Update/Finish/GetLatestPartial sync_runs
 │   │   │   └── backfill.go         # Claim/Progress/Complete backfill_queue
 │   │   └── sys/
-│   │       ├── orders.go           # Paid orders on WIB date, batch lookup invoice_id / reference
-│   │       └── settings.go         # Read app_settings ('flip', 'easywa') dengan TTL cache
+│   │       └── orders.go           # Paid orders on WIB date, batch lookup invoice_id / reference
 │   ├── integration/
 │   │   ├── flip/
 │   │   │   └── client.go           # HTTP client ke /forward, retry/backoff, BigInt-safe JSON decode
@@ -335,11 +335,10 @@ CREATE TABLE IF NOT EXISTS backfill_queue (
 ```
 
 ### Tabel Read-Only pada `ezmeterai_production` (`SYS_DB_DSN`)
-Merujuk pada [flip-recon/src/db/mysql.ts](file:///Users/gelen/Dev/www/ezmeterai/flip-recon/src/db/mysql.ts) dan [backend/src/db/schema.ts](file:///Users/gelen/Dev/www/ezmeterai/backend/src/db/schema.ts), `mcp-go` hanya membaca 4 tabel berikut (tidak ada DDL baru di database produksi utama):
+Merujuk pada [flip-recon/src/db/mysql.ts](file:///Users/gelen/Dev/www/ezmeterai/flip-recon/src/db/mysql.ts) dan [backend/src/db/schema.ts](file:///Users/gelen/Dev/www/ezmeterai/backend/src/db/schema.ts), `mcp-go` hanya membaca 3 tabel berikut (tidak ada DDL baru di database produksi utama; kredensial Flip & EasyWA dibaca env-only tanpa tabel `app_settings`):
 - `orders` (`id`, `invoice_id` [UNIQUE], `status` enum `pending|paid|canceled|review`, `amount`, `payment_fee`, `total`, `created_at`)
 - `order_payments` (`order_id` [PK], `payment_channel_id` [`payment_channel_id_idx`], `reference` [`reference_idx`], `payment_details` JSON, `paid_at`)
 - `payment_channels` (`id`, `name`, `provider`, `type`, `method`)
-- `app_settings` (`key` [PK], `value` JSON — dibaca untuk key `'flip'` dan `'easywa'`)
 
 ---
 
@@ -486,7 +485,7 @@ Merujuk pada [sync.ts#L121-L315](file:///Users/gelen/Dev/www/ezmeterai/flip-reco
 | `DB_MAX_OPEN_CONNS` | Tidak | `15` (recon) / `10` (sys) | Batas maksimal koneksi terbuka per pool. |
 | `DB_MAX_IDLE_CONNS` | Tidak | `5` | Batas koneksi idle per pool. |
 | `DB_CONN_MAX_LIFETIME` | Tidak | `5m` | Maksimal umur koneksi pool (mencegah stale TCP RDS/Docker). |
-| `FORWARD_URL` | **Ya** | `https://flip.ezmeterai.id/forward` | Di Docker VPS sebaiknya `http://forward:5500/forward`. |
+| `FORWARD_URL` | Tidak | `""` | Kosong = direct mode ke `FLIP_API_BASE`. Jika diisi dengan `FLIP_DIRECT=false`, gunakan mode forwarder (di Docker VPS sebaiknya `http://forward:5500/forward`). |
 | `FLIP_API_BASE` | Tidak | `https://bigflip.id/api/v3` | Base URL Flip API v3. |
 | `FLIP_PAGE_SIZE` | Tidak | `200` | Jumlah baris per halaman Flip API. |
 | `LOOKBACK_DAYS` | Tidak | `2` | Jendela hari rolling sync harian. |
@@ -495,8 +494,9 @@ Merujuk pada [sync.ts#L121-L315](file:///Users/gelen/Dev/www/ezmeterai/flip-reco
 | `ENABLE_CRON` | Tidak | `true` | `false` selama shadow testing agar tidak bentrok dengan Worker cron. |
 | `CRON_DAILY_SPEC` | Tidak | `0 1 * * *` | Jadwal harian dalam zona waktu `Asia/Jakarta` (`01:00 WIB`). |
 | `DISABLE_NOTIFICATIONS` | Tidak | `false` | `true` untuk menekan pengiriman WhatsApp EasyWA. |
-| `FLIP_API_KEY`, `FORWARD_SECRET` | Tidak | Baca dari `app_settings` | Override kredensial Flip (jika kosong, baca key `'flip'` dari `SYS_DB_DSN` + TTL cache 300s). |
-| `EASYWA_EMAIL`, `EASYWA_SECRET_KEY`, `EASYWA_GROUP_ID` | Tidak | Baca dari `app_settings` | Override kredensial EasyWA (jika kosong, baca key `'easywa'` dari `SYS_DB_DSN` + TTL cache 300s). |
+| `FLIP_API_KEY` | **Ya** | - | Kredensial Flip API (env-only, divalidasi wajib saat startup). |
+| `FORWARD_SECRET` | Kondisional | - | Secret forwarder (env-only; wajib **hanya** saat mode forwarder `!FLIP_DIRECT && FORWARD_URL != ""`). |
+| `EASYWA_EMAIL`, `EASYWA_SECRET_KEY`, `EASYWA_GROUP_ID` | Tidak | - | Kredensial EasyWA (env-only). Jika `DISABLE_NOTIFICATIONS=true` atau tidak lengkap, pengiriman WA dilewati (log warn). |
 
 ### Perilaku Cron & Graceful Shutdown
 - Scheduler `robfig/cron/v3` dikonfigurasi dengan `cron.WithLocation(wibLoc)` dan `cron.WithChain(cron.SkipIfStillRunning(logger), cron.Recover(logger))`.

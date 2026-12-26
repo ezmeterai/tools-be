@@ -14,7 +14,6 @@ import (
 	"github.com/ezmeterai/mcp-go/internal/integration/flip"
 	"github.com/ezmeterai/mcp-go/internal/platform/clock"
 	"github.com/ezmeterai/mcp-go/internal/platform/mysql"
-	"github.com/ezmeterai/mcp-go/internal/repository/sys"
 	gomysql "github.com/go-sql-driver/mysql"
 	"github.com/jmoiron/sqlx"
 )
@@ -55,7 +54,7 @@ func main() {
 		defer func() { _ = sysDB.Close() }()
 	}
 
-	flipRes := checkFlipForwarder(rootCtx, cfg, sysDB, *timeout)
+	flipRes := checkFlipForwarder(rootCtx, cfg, *timeout)
 
 	results := []checkResult{reconRes, sysRes, flipRes}
 	allOK := true
@@ -250,13 +249,12 @@ func checkSysDB(parent context.Context, dsn string, timeout time.Duration) (chec
 	}, db
 }
 
-func checkFlipForwarder(parent context.Context, cfg config.Config, sysDB *sqlx.DB, timeout time.Duration) checkResult {
+func checkFlipForwarder(parent context.Context, cfg config.Config, timeout time.Duration) checkResult {
 	start := time.Now()
 	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
 
-	settingsRepo := sys.NewSettingsRepository(sysDB, cfg)
-	flipClient := flip.NewClient(cfg, settingsRepo)
+	flipClient := flip.NewClient(cfg, cfg)
 
 	todayWIB := clock.TodayWIB()
 	yesterdayWIB := clock.MustAddDaysWIB(todayWIB, -1)
@@ -269,7 +267,7 @@ func checkFlipForwarder(parent context.Context, cfg config.Config, sysDB *sqlx.D
 		SortType:   "sort_desc",
 	})
 	mode := "forwarder"
-	if strings.TrimSpace(cfg.ForwardURL) == "" || cfg.FlipDirect {
+	if !cfg.UsesFlipForwarder() {
 		mode = "direct"
 	}
 	baseDetails := fmt.Sprintf("mode=%s flip_api_base=%s window=%s..%s", mode, cfg.FlipAPIBase, yesterdayWIB, todayWIB)

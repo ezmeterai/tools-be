@@ -55,3 +55,23 @@ func TestEasyWAClient_SendAndDisableFlag(t *testing.T) {
 		t.Fatalf("unexpected request: email=%q secret=%q payload=%+v", gotEmail, gotSecret, gotPayload)
 	}
 }
+
+func TestEasyWAClient_IncompleteSettingsSkipsWithoutHTTP(t *testing.T) {
+	called := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		called = true
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	client := NewClient(false, stubSettings{wa: nil, err: nil}, slog.Default())
+	client.endpoint = srv.URL
+
+	ok, err := client.SendGroupMessage(context.Background(), "should skip")
+	if err != nil || ok {
+		t.Fatalf("expected skipped (false, nil), got (%v, %v)", ok, err)
+	}
+	if called {
+		t.Fatal("expected no HTTP request when EasyWA settings are nil/incomplete")
+	}
+}
