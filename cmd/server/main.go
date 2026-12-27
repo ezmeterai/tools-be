@@ -21,6 +21,7 @@ import (
 	"github.com/ezmeterai/mcp-go/internal/platform/mysql"
 	"github.com/ezmeterai/mcp-go/internal/repository/recon"
 	"github.com/ezmeterai/mcp-go/internal/repository/sys"
+	"github.com/ezmeterai/mcp-go/internal/scheduler"
 	"github.com/ezmeterai/mcp-go/internal/service"
 	httptransport "github.com/ezmeterai/mcp-go/internal/transport/http"
 	"github.com/ezmeterai/mcp-go/internal/transport/mcp"
@@ -112,6 +113,19 @@ func main() {
 		return
 	}
 
+	var sched *scheduler.DailyScheduler
+	if cfg.EnableCron {
+		var sErr error
+		sched, sErr = scheduler.NewDailyScheduler(cfg.CronDailySpec, syncSvc, reconcileSvc, clk, logger)
+		if sErr != nil {
+			logger.Error("invalid cron schedule", "spec", cfg.CronDailySpec, "err", sErr)
+			os.Exit(1)
+		}
+		sched.Start(rootCtx)
+	} else {
+		logger.Info("daily cron scheduler disabled via ENABLE_CRON=false")
+	}
+
 	handler := httptransport.NewHandler(cfg, dispatcher, registry.ToolNames(), pools.Ping, logger)
 	srv := httptransport.NewServer(cfg, handler)
 
@@ -121,6 +135,8 @@ func main() {
 			"port", cfg.Port,
 			"environment", cfg.Environment,
 			"tools", len(registry.ToolNames()),
+			"cron_enabled", cfg.EnableCron,
+			"cron_spec", cfg.CronDailySpec,
 		)
 		if sErr := srv.ListenAndServe(); sErr != nil && !errors.Is(sErr, http.ErrServerClosed) {
 			errCh <- sErr
@@ -128,20 +144,32 @@ func main() {
 		close(errCh)
 	}()
 
+	var fatalErr error
 	select {
 	case <-rootCtx.Done():
 		logger.Info("shutdown signal received")
 	case sErr := <-errCh:
 		if sErr != nil {
 			logger.Error("http server error", "err", sErr)
-			os.Exit(1)
+			fatalErr = sErr
 		}
 	}
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
+	if sched != nil {
+		if sErr := sched.Stop(shutdownCtx); sErr != nil {
+			logger.Error("scheduler stop failed", "err", sErr)
+			if fatalErr == nil {
+				fatalErr = sErr
+			}
+		}
+	}
 	if sErr := srv.Shutdown(shutdownCtx); sErr != nil {
 		logger.Error("graceful shutdown failed", "err", sErr)
+		os.Exit(1)
+	}
+	if fatalErr != nil {
 		os.Exit(1)
 	}
 	logger.Info("mcp-go shutdown complete")
