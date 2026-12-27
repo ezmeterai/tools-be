@@ -195,12 +195,14 @@ func NewToolRegistry(deps ToolDeps) *ToolRegistry {
 				"min_age_days": map[string]any{
 					"type":        "integer",
 					"minimum":     0,
-					"description": "Filter transaksi minimal berusia N hari kalender WIB (default 0).",
+					"maximum":     3650,
+					"description": "Filter transaksi minimal berusia N hari kalender WIB (default 0, maks 3650).",
 				},
 				"min_age_business_days": map[string]any{
 					"type":        "integer",
 					"minimum":     0,
-					"description": "Filter transaksi minimal berusia N hari kerja (Sen-Jum, skip Sabtu-Minggu).",
+					"maximum":     3650,
+					"description": "Filter transaksi minimal berusia N hari kerja (Sen-Jum, skip Sabtu-Minggu, maks 3650).",
 				},
 				"include_samples": map[string]any{
 					"type":        "boolean",
@@ -477,11 +479,11 @@ func (r *ToolRegistry) handleGetReconciliationReport(ctx context.Context, args m
 }
 
 func (r *ToolRegistry) handleGetUnsettledFunds(ctx context.Context, args map[string]any) (any, error) {
-	minAgeDays, err := parseOptionalInt(args, "min_age_days", 0, 0, 0)
+	minAgeDays, err := parseOptionalInt(args, "min_age_days", 0, 0, 3650)
 	if err != nil {
 		return nil, err
 	}
-	minAgeBizDays, err := parseOptionalIntPtr(args, "min_age_business_days", 0, 0)
+	minAgeBizDays, err := parseOptionalIntPtr(args, "min_age_business_days", 0, 3650)
 	if err != nil {
 		return nil, err
 	}

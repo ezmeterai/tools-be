@@ -349,6 +349,14 @@ func TestToolsCallAllSixToolsAndValidation(t *testing.T) {
 	if res.IsError || settlement.lastUnsettledIn.SampleLimit != 5 || !settlement.lastUnsettledIn.IncludeSamples {
 		t.Fatalf("get_unsettled_funds unexpected: %+v / %+v", res, settlement.lastUnsettledIn)
 	}
+	res = call("get_unsettled_funds", map[string]any{"min_age_business_days": 3651})
+	if !res.IsError {
+		t.Fatal("expected error when min_age_business_days > 3650")
+	}
+	res = call("get_unsettled_funds", map[string]any{"min_age_days": 3651})
+	if !res.IsError {
+		t.Fatal("expected error when min_age_days > 3650")
+	}
 
 	// 3. get_reconciliation_report (recent_summary default only_unresolved=true, single_date default only_unresolved=false)
 	res = call("get_reconciliation_report", map[string]any{"days": 5, "category": "CRITICAL"})
