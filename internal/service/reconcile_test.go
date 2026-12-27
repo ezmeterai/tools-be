@@ -232,3 +232,83 @@ func TestReconcileByInvoices_LiveCheckAndAutoResolve(t *testing.T) {
 		t.Fatalf("unexpected IncrementMatched flags: %+v", reconRepo.resolvedCalls)
 	}
 }
+
+func TestRunDailyReconciliation_CrossProviderDoublePaymentFlaggedCritical(t *testing.T) {
+	pgRepo := &mockFlipPaymentRepo{
+		successfulForDate: []domain.PgFlipPayment{
+			{ID: "PG-X", LinkID: "20001", ReferenceID: strPtr("INV-X"), Amount: 25000, Status: "SUCCESSFUL", CreatedAt: "2026-12-15 09:00:00"},
+		},
+	}
+	sysRepo := &mockOrdersRepo{
+		lookupByInv: []domain.SysOrder{
+			{OrderID: 77, InvoiceID: "INV-X", OrderStatus: "paid", Total: 25000, LinkID: strPtr("DOKU-1"), Provider: strPtr("doku")},
+		},
+	}
+	reconRepo := &mockReconciliationRepo{}
+	svc := NewReconcileService(pgRepo, reconRepo, sysRepo, nil, nil, fixedClock{t: wibTime(2026, 12, 16, 1, 0)})
+
+	res, err := svc.RunDailyReconciliation(context.Background(), "2026-12-15", false)
+	if err != nil {
+		t.Fatalf("RunDailyReconciliation error: %v", err)
+	}
+	if res.Status != domain.RunStatusMismatch || res.PGOnlyCount != 1 || res.MatchedCount != 0 {
+		t.Fatalf("expected MISMATCH with pgOnly=1 matched=0, got %+v", res)
+	}
+	if len(reconRepo.savedItems) != 1 ||
+		reconRepo.savedItems[0].Severity != domain.SeverityCritical ||
+		reconRepo.savedItems[0].Category != domain.CategoryPGOnlyOrUnpaidInSys ||
+		!strings.Contains(reconRepo.savedItems[0].ActionNote, "doku") {
+		t.Fatalf("unexpected saved discrepancy: %+v", reconRepo.savedItems)
+	}
+}
+
+func TestReconcileByInvoices_DuplicateSuccessfulFlipNotAutoResolved(t *testing.T) {
+	pgRepo := &mockFlipPaymentRepo{
+		byKeysResult: []domain.PgFlipPayment{
+			{ID: "PG1", LinkID: "1234567", ReferenceID: strPtr("INV-DUP"), Amount: 15000, Status: "SUCCESSFUL", CreatedAt: "2026-12-15 09:00:00"},
+			{ID: "PG2", LinkID: "1234567", ReferenceID: strPtr("INV-DUP"), Amount: 15000, Status: "SUCCESSFUL", CreatedAt: "2026-12-15 10:00:00"},
+		},
+	}
+	sysRepo := &mockOrdersRepo{
+		orderDetails: []domain.SysOrderWithPayment{
+			{OrderID: 50, InvoiceID: "INV-DUP", OrderStatus: "paid", Total: 15000, Reference: strPtr("1234567"), Provider: strPtr("flip")},
+		},
+	}
+	reconRepo := &mockReconciliationRepo{}
+	svc := NewReconcileService(pgRepo, reconRepo, sysRepo, nil, nil, fixedClock{t: wibTime(2026, 12, 16, 12, 0)})
+
+	results, err := svc.ReconcileByInvoices(context.Background(), []string{"INV-DUP"})
+	if err != nil {
+		t.Fatalf("ReconcileByInvoices error: %v", err)
+	}
+	if len(results) != 1 {
+		t.Fatalf("expected 1 result, got %d", len(results))
+	}
+	if results[0].Status != "MISMATCH" || results[0].Severity == nil || *results[0].Severity != domain.SeverityCritical {
+		t.Fatalf("expected MISMATCH CRITICAL, got %+v", results[0])
+	}
+	if len(reconRepo.resolvedCalls) != 0 {
+		t.Fatalf("duplicate SUCCESSFUL payments must not auto-resolve, got %d resolve calls", len(reconRepo.resolvedCalls))
+	}
+	if len(reconRepo.updatedOpenCalls) != 1 {
+		t.Fatalf("expected 1 update open items call, got %d", len(reconRepo.updatedOpenCalls))
+	}
+}
+
+func TestPickBestPG_Deterministic(t *testing.T) {
+	p1 := domain.PgFlipPayment{ID: "PG1", Status: "SUCCESSFUL", CreatedAt: "2026-12-15 09:00:00", CompletedAt: strPtr("2026-12-15 09:05:00")}
+	p2 := domain.PgFlipPayment{ID: "PG2", Status: "SUCCESSFUL", CreatedAt: "2026-12-15 08:00:00", CompletedAt: strPtr("2026-12-15 09:10:00")}
+	p3 := domain.PgFlipPayment{ID: "PG3", Status: "SUCCESSFUL", CreatedAt: "2026-12-15 08:00:00", CompletedAt: strPtr("2026-12-15 09:10:00")}
+
+	g1 := pickBestPG([]domain.PgFlipPayment{p1, p2})
+	g2 := pickBestPG([]domain.PgFlipPayment{p2, p1})
+	if g1 == nil || g2 == nil || g1.ID != "PG2" || g2.ID != "PG2" {
+		t.Fatalf("expected latest CompletedAt PG2 regardless of order, got %v / %v", g1, g2)
+	}
+
+	t1 := pickBestPG([]domain.PgFlipPayment{p2, p3})
+	t2 := pickBestPG([]domain.PgFlipPayment{p3, p2})
+	if t1 == nil || t2 == nil || t1.ID != "PG3" || t2.ID != "PG3" {
+		t.Fatalf("expected deterministic ID tie-breaker PG3 regardless of order, got %v / %v", t1, t2)
+	}
+}

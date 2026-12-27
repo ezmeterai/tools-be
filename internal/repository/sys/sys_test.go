@@ -56,3 +56,55 @@ func TestSearchOrdersByKeys_ExecutesSeparateIndexedQueries(t *testing.T) {
 		t.Fatalf("unmet expectations: %v", err)
 	}
 }
+
+func TestLookupOrdersByInvoiceIDs_LoadsProvider(t *testing.T) {
+	db, mock := newMockSysDB(t)
+	repo := NewOrdersRepository(db)
+
+	cols := []string{"order_id", "invoice_id", "order_status", "total", "link_id", "paid_at", "provider"}
+	mock.ExpectQuery(`LEFT JOIN payment_channels pc ON op\.payment_channel_id = pc\.id`).
+		WithArgs("INV200", "INV201").
+		WillReturnRows(sqlmock.NewRows(cols).
+			AddRow(int64(20), "INV200", "paid", int64(25000), "DOKU-1", "2026-12-15 11:00:00", "doku").
+			AddRow(int64(21), "INV201", "paid", int64(30000), "  ", "2026-12-15 12:00:00", "   "))
+
+	rows, err := repo.LookupOrdersByInvoiceIDs(context.Background(), []string{"INV200", "INV201"})
+	if err != nil {
+		t.Fatalf("LookupOrdersByInvoiceIDs error: %v", err)
+	}
+	if len(rows) != 2 {
+		t.Fatalf("expected 2 rows, got %d", len(rows))
+	}
+	if rows[0].Provider == nil || *rows[0].Provider != "doku" {
+		t.Fatalf("expected provider doku, got %v", rows[0].Provider)
+	}
+	if rows[1].Provider != nil || rows[1].LinkID != nil {
+		t.Fatalf("expected blank provider and link_id normalized to nil, got %+v", rows[1])
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("unmet expectations: %v", err)
+	}
+}
+
+func TestGetPaidFlipOrdersForDate_DeduplicatesAndLoadsProvider(t *testing.T) {
+	db, mock := newMockSysDB(t)
+	repo := NewOrdersRepository(db)
+
+	cols := []string{"order_id", "invoice_id", "order_status", "total", "link_id", "paid_at", "provider"}
+	mock.ExpectQuery(`pc\.provider AS provider`).
+		WithArgs("2026-12-15 00:00:00", "2026-12-16 00:00:00", "2026-12-15 00:00:00", "2026-12-16 00:00:00").
+		WillReturnRows(sqlmock.NewRows(cols).
+			AddRow(int64(1), "INV1", "paid", int64(10000), "1001", "2026-12-15 09:00:00", "flip").
+			AddRow(int64(1), "INV1", "paid", int64(10000), "1001", "2026-12-15 09:00:00", "flip"))
+
+	rows, err := repo.GetPaidFlipOrdersForDate(context.Background(), "2026-12-15 00:00:00", "2026-12-16 00:00:00")
+	if err != nil {
+		t.Fatalf("GetPaidFlipOrdersForDate error: %v", err)
+	}
+	if len(rows) != 1 || rows[0].Provider == nil || *rows[0].Provider != "flip" {
+		t.Fatalf("expected 1 deduplicated flip order, got %+v", rows)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("unmet expectations: %v", err)
+	}
+}

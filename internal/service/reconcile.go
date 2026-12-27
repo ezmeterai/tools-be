@@ -96,8 +96,15 @@ func (s *ReconcileService) RunDailyReconciliation(
 
 	sysByKey := make(map[string]domain.SysOrder, len(sysPaidOnDate)*2)
 	putSysByKey := func(key string, row domain.SysOrder) {
-		if existing, ok := sysByKey[key]; ok && existing.OrderStatus == "paid" && row.OrderStatus != "paid" {
-			return
+		if existing, ok := sysByKey[key]; ok {
+			if existing.OrderStatus == "paid" && row.OrderStatus != "paid" {
+				return
+			}
+			// Keep an already-stored paid Flip row instead of overwriting it with a non-Flip row.
+			if existing.OrderStatus == "paid" && existing.Provider != nil && *existing.Provider == "flip" &&
+				(row.Provider == nil || *row.Provider != "flip") {
+				return
+			}
 		}
 		sysByKey[key] = row
 	}
@@ -226,6 +233,29 @@ func (s *ReconcileService) RunDailyReconciliation(
 				SysAmount:   sysAmt,
 				CompletedAt: pgCompleted,
 				PaidAt:      paidAt,
+			})
+			continue
+		}
+
+		if sysMatch.Provider != nil && *sysMatch.Provider != "" && *sysMatch.Provider != "flip" {
+			pgOnlyCount++
+			oid := sysMatch.OrderID
+			st := sysMatch.OrderStatus
+			amt := sysMatch.Total
+			discrepancies = append(discrepancies, domain.ReconciliationItemInput{
+				Category:    domain.CategoryPGOnlyOrUnpaidInSys,
+				Severity:    domain.SeverityCritical,
+				ActionNote:  fmt.Sprintf("CRITICAL: Transaksi SUCCESSFUL di Flip, tetapi order di ezmeterai berstatus PAID dengan provider '%s' (bukan flip). Potensi pembayaran ganda — wajib audit manual!", *sysMatch.Provider),
+				PGID:        &pgID,
+				LinkID:      &pgLinkID,
+				ReferenceID: pg.ReferenceID,
+				OrderID:     &oid,
+				PGStatus:    &pgStatus,
+				SysStatus:   &st,
+				PGAmount:    &pgAmt,
+				SysAmount:   &amt,
+				CompletedAt: pgCompleted,
+				PaidAt:      sysMatch.PaidAtWIB,
 			})
 			continue
 		}
@@ -685,10 +715,12 @@ func (s *ReconcileService) ReconcileByInvoices(ctx context.Context, invoiceIDsAr
 						if fErr != nil {
 							return fErr
 						}
+						candidates = refreshed
 						pg = pickBestPG(refreshed)
 					}
 				}
 			}
+			successCount := countSuccessfulPG(candidates)
 
 			var flipSummary *domain.ReconFlipSummary
 			if pg != nil {
@@ -771,7 +803,7 @@ func (s *ReconcileService) ReconcileByInvoices(ctx context.Context, invoiceIDsAr
 
 			// 4. Evaluate match
 			noProvOrFlip := meta.isFlipProvider || meta.sysRaw == nil || meta.sysRaw.Provider == nil
-			if pg != nil && pg.Status == "SUCCESSFUL" && meta.sys != nil && meta.sys.OrderStatus == "paid" &&
+			if successCount == 1 && pg != nil && pg.Status == "SUCCESSFUL" && meta.sys != nil && meta.sys.OrderStatus == "paid" &&
 				noProvOrFlip && pg.Amount == meta.sys.Total {
 				resolvedInfo, rErr := s.reconRepo.ResolveReconciliationItemsByInvoice(gCtx, recon.ResolveByInvoiceParams{
 					InvoiceID:        invoiceID,
@@ -803,6 +835,10 @@ func (s *ReconcileService) ReconcileByInvoices(ctx context.Context, invoiceIDsAr
 			var actionNote string
 
 			switch {
+			case successCount > 1:
+				category = domain.CategoryPGOnlyOrUnpaidInSys
+				severity = domain.SeverityCritical
+				actionNote = fmt.Sprintf("CRITICAL: Ditemukan %d transaksi SUCCESSFUL ganda di Flip untuk invoice %s. Wajib audit manual potensi pembayaran ganda!", successCount, invoiceID)
 			case pg != nil && pg.Status == "SUCCESSFUL" && meta.sys != nil && meta.sys.OrderStatus == "paid" &&
 				meta.sysRaw != nil && meta.sysRaw.Provider != nil && *meta.sysRaw.Provider != "flip":
 				category = domain.CategoryPGOnlyOrUnpaidInSys
@@ -929,7 +965,20 @@ func shouldPreferPG(existing, incoming domain.PgFlipPayment) bool {
 	if existing.CompletedAt != nil && *existing.CompletedAt != "" {
 		exTs = *existing.CompletedAt
 	}
-	return inTs > exTs
+	if inTs != exTs {
+		return inTs > exTs
+	}
+	return incoming.ID > existing.ID
+}
+
+func countSuccessfulPG(rows []domain.PgFlipPayment) int {
+	seen := make(map[string]struct{})
+	for _, r := range rows {
+		if r.Status == "SUCCESSFUL" {
+			seen[r.ID] = struct{}{}
+		}
+	}
+	return len(seen)
 }
 
 func pickBestPG(rows []domain.PgFlipPayment) *domain.PgFlipPayment {
@@ -938,14 +987,7 @@ func pickBestPG(rows []domain.PgFlipPayment) *domain.PgFlipPayment {
 	}
 	best := rows[0]
 	for _, r := range rows[1:] {
-		if r.Status == "SUCCESSFUL" && best.Status != "SUCCESSFUL" {
-			best = r
-			continue
-		}
-		if r.Status == "SUCCESSFUL" && best.Status == "SUCCESSFUL" {
-			continue
-		}
-		if best.Status != "SUCCESSFUL" && r.CreatedAt > best.CreatedAt {
+		if shouldPreferPG(best, r) {
 			best = r
 		}
 	}

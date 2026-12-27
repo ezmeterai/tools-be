@@ -44,7 +44,8 @@ func (r *MySQLOrdersRepository) GetPaidFlipOrdersForDate(ctx context.Context, wi
   o.status AS order_status,
   o.total AS total,
   op.reference AS link_id,
-  op.paid_at AS paid_at
+  op.paid_at AS paid_at,
+  pc.provider AS provider
 FROM orders o
 INNER JOIN order_payments op ON o.id = op.order_id
 INNER JOIN payment_channels pc ON op.payment_channel_id = pc.id
@@ -105,9 +106,11 @@ func (r *MySQLOrdersRepository) lookupOrdersChunked(ctx context.Context, col str
   o.status AS order_status,
   o.total AS total,
   op.reference AS link_id,
-  op.paid_at AS paid_at
+  op.paid_at AS paid_at,
+  pc.provider AS provider
 FROM orders o
 LEFT JOIN order_payments op ON o.id = op.order_id
+LEFT JOIN payment_channels pc ON op.payment_channel_id = pc.id
 WHERE `+col+` IN (?)`,
 			chunk,
 		)
@@ -123,6 +126,9 @@ WHERE `+col+` IN (?)`,
 			rows[idx].PaidAtWIB = clock.FormatMysqlLiteralTimestamp(rows[idx].PaidAtWIB)
 			if rows[idx].LinkID != nil && strings.TrimSpace(*rows[idx].LinkID) == "" {
 				rows[idx].LinkID = nil
+			}
+			if rows[idx].Provider != nil && strings.TrimSpace(*rows[idx].Provider) == "" {
+				rows[idx].Provider = nil
 			}
 		}
 		out = append(out, rows...)

@@ -8,6 +8,7 @@ type SysOrder struct {
 	Total       int64   `db:"total" json:"total"`
 	LinkID      *string `db:"link_id" json:"link_id"`
 	PaidAtWIB   *string `db:"paid_at" json:"paid_at_wib"`
+	Provider    *string `db:"provider" json:"provider,omitempty"`
 }
 
 // SysOrderWithPayment contains full order and payment details for per-invoice reconciliation.
