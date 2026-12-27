@@ -2,7 +2,9 @@ package recon
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -195,7 +197,7 @@ func (r *MySQLReconciliationRepository) ResolveReconciliationItemsByInvoice(
 	}
 	selectSQL := `SELECT id, run_id, DATE_FORMAT(target_date, '%Y-%m-%d') AS target_date
 FROM reconciliation_items
-WHERE resolved = 0 AND (` + strings.Join(orConds, " OR ") + `)`
+WHERE resolved = 0 AND (` + strings.Join(orConds, " OR ") + `) FOR UPDATE`
 
 	var openRows []openRow
 	if err := tx.SelectContext(ctx, &openRows, selectSQL, bindVals...); err != nil {
@@ -231,6 +233,7 @@ WHERE resolved = 0 AND (` + strings.Join(orConds, " OR ") + `)`
 	}
 
 	const chunkSize = 80
+	resolvedCount := 0
 	for i := 0; i < len(ids); i += chunkSize {
 		end := i + chunkSize
 		if end > len(ids) {
@@ -251,9 +254,23 @@ WHERE resolved = 0 AND id IN (?)`,
 			return domain.ResolveResult{}, err
 		}
 		updSQL = tx.Rebind(updSQL)
-		if _, err := tx.ExecContext(ctx, updSQL, args...); err != nil {
+		res, err := tx.ExecContext(ctx, updSQL, args...)
+		if err != nil {
 			return domain.ResolveResult{}, fmt.Errorf("update resolved reconciliation_items: %w", err)
 		}
+		affected, raErr := res.RowsAffected()
+		if raErr != nil {
+			resolvedCount += len(chunk)
+		} else {
+			resolvedCount += int(affected)
+		}
+	}
+
+	if resolvedCount == 0 {
+		if err := tx.Commit(); err != nil {
+			return domain.ResolveResult{}, fmt.Errorf("commit resolve items: %w", err)
+		}
+		return domain.ResolveResult{ResolvedCount: 0, AffectedDates: []string{}}, nil
 	}
 
 	updateRunSQL := `UPDATE reconciliation_runs
@@ -281,10 +298,17 @@ SET matched_count = matched_count + ?,
     updated_at = ?
 WHERE id = ?`
 
-	for runID, info := range runCounts {
+	runIDs := make([]int64, 0, len(runCounts))
+	for runID := range runCounts {
+		runIDs = append(runIDs, runID)
+	}
+	sort.Slice(runIDs, func(i, j int) bool { return runIDs[i] < runIDs[j] })
+
+	for _, runID := range runIDs {
 		matchedDelta := 0
 		if params.IncrementMatched {
-			matchedDelta = info.count
+			// Cap at 1 per run per matched invoice even when multiple open items existed.
+			matchedDelta = 1
 		}
 		if _, err := tx.ExecContext(ctx, updateRunSQL,
 			matchedDelta, runID, runID, runID, runID, now, runID,
@@ -304,7 +328,7 @@ WHERE id = ?`
 	sort.Strings(affectedDates)
 
 	return domain.ResolveResult{
-		ResolvedCount: len(openRows),
+		ResolvedCount: resolvedCount,
 		AffectedDates: affectedDates,
 	}, nil
 }
@@ -460,6 +484,8 @@ FROM reconciliation_runs WHERE target_date = ?`
 	var runPtr *domain.ReconciliationRun
 	if err := r.db.GetContext(ctx, &run, runSQL, date); err == nil {
 		runPtr = &run
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return domain.SingleDateReport{}, fmt.Errorf("get single date reconciliation_run: %w", err)
 	}
 
 	whereParts := []string{"target_date = ?"}

@@ -2,6 +2,8 @@ package recon
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"regexp"
 	"strings"
 	"testing"
@@ -241,6 +243,213 @@ func TestSearchFlipPaymentsByIdentifier_UsesDerivedTableAlias(t *testing.T) {
 	}
 	if len(rows) != 1 || rows[0].ID != "PGPWF1" {
 		t.Fatalf("unexpected rows: %+v", rows)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("unmet expectations: %v", err)
+	}
+}
+
+func TestResolveReconciliationItemsByInvoice_UsesForUpdateAndCapsMatchedDelta(t *testing.T) {
+	t.Run("caps matched delta to 1 per run across multiple items", func(t *testing.T) {
+		db, mock := newMockReconDB(t)
+		repo := NewReconciliationRepository(db)
+		repo.now = func() string { return "2026-12-16 12:30:00" }
+
+		mock.ExpectBegin()
+		rows := sqlmock.NewRows([]string{"id", "run_id", "target_date"}).
+			AddRow(int64(201), int64(9), "2026-12-15").
+			AddRow(int64(202), int64(9), "2026-12-15")
+		mock.ExpectQuery(`SELECT id, run_id, DATE_FORMAT\(target_date, '%Y-%m-%d'\) AS target_date.*FOR UPDATE`).
+			WithArgs("INV901").
+			WillReturnRows(rows)
+
+		mock.ExpectExec(`UPDATE reconciliation_items`).
+			WillReturnResult(sqlmock.NewResult(0, 2))
+		mock.ExpectExec(`UPDATE reconciliation_runs`).
+			WithArgs(1, int64(9), int64(9), int64(9), int64(9), "2026-12-16 12:30:00", int64(9)).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectCommit()
+
+		res, err := repo.ResolveReconciliationItemsByInvoice(context.Background(), ResolveByInvoiceParams{
+			InvoiceID:        "INV901",
+			Note:             "matched",
+			IncrementMatched: true,
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if res.ResolvedCount != 2 {
+			t.Fatalf("expected resolved_count=2, got %d", res.ResolvedCount)
+		}
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Fatalf("unmet expectations: %v", err)
+		}
+	})
+
+	t.Run("skips run update when zero rows affected", func(t *testing.T) {
+		db, mock := newMockReconDB(t)
+		repo := NewReconciliationRepository(db)
+		repo.now = func() string { return "2026-12-16 12:30:00" }
+
+		mock.ExpectBegin()
+		rows := sqlmock.NewRows([]string{"id", "run_id", "target_date"}).
+			AddRow(int64(301), int64(10), "2026-12-15")
+		mock.ExpectQuery(`SELECT id, run_id, DATE_FORMAT\(target_date, '%Y-%m-%d'\) AS target_date.*FOR UPDATE`).
+			WithArgs("INV902").
+			WillReturnRows(rows)
+		mock.ExpectExec(`UPDATE reconciliation_items`).
+			WillReturnResult(sqlmock.NewResult(0, 0))
+		mock.ExpectCommit()
+
+		res, err := repo.ResolveReconciliationItemsByInvoice(context.Background(), ResolveByInvoiceParams{
+			InvoiceID:        "INV902",
+			IncrementMatched: true,
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if res.ResolvedCount != 0 || len(res.AffectedDates) != 0 {
+			t.Fatalf("expected zero resolved result, got %+v", res)
+		}
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Fatalf("unmet expectations: %v", err)
+		}
+	})
+}
+
+func TestSearchFlipPaymentsByIdentifiers_IncludesNumericIDsInIDLookup(t *testing.T) {
+	db, mock := newMockReconDB(t)
+	mock.MatchExpectationsInOrder(false)
+	repo := NewFlipPaymentRepository(db)
+
+	cols := []string{"id", "link_id", "amount", "status", "created_at", "raw_payload", "first_seen_at", "last_synced_at"}
+	numID := "12345678901234567"
+
+	mock.ExpectQuery(`WHERE reference_id IN \(\?\)`).
+		WithArgs("INV123").
+		WillReturnRows(sqlmock.NewRows(cols).
+			AddRow("PGPWF1", "99999", 10000, "SUCCESSFUL", "2026-12-15 09:00:00", "{}", "2026-12-15 09:01:00", "2026-12-15 09:01:00"))
+	mock.ExpectQuery(`WHERE id IN \(\?\)`).
+		WithArgs(numID).
+		WillReturnRows(sqlmock.NewRows(cols).
+			AddRow(numID, "88888", 20000, "SUCCESSFUL", "2026-12-15 11:00:00", "{}", "2026-12-15 11:01:00", "2026-12-15 11:01:00"))
+	mock.ExpectQuery(`WHERE link_id IN \(\?\)`).
+		WithArgs(numID).
+		WillReturnRows(sqlmock.NewRows(cols).
+			AddRow(numID, "88888", 20000, "SUCCESSFUL", "2026-12-15 11:00:00", "{}", "2026-12-15 11:01:00", "2026-12-15 11:01:00"))
+	mock.ExpectQuery(`WHERE transaction_reference_number IN \(\?\)`).
+		WithArgs(numID).
+		WillReturnRows(sqlmock.NewRows(cols))
+
+	rows, err := repo.SearchFlipPaymentsByIdentifiers(context.Background(), []string{"INV123", numID})
+	if err != nil {
+		t.Fatalf("SearchFlipPaymentsByIdentifiers error: %v", err)
+	}
+	if len(rows) != 2 {
+		t.Fatalf("expected 2 deduplicated rows, got %d: %+v", len(rows), rows)
+	}
+	if rows[0].ID != numID || rows[1].ID != "PGPWF1" {
+		t.Fatalf("expected sorted desc by created_at (%s then PGPWF1), got %s then %s", numID, rows[0].ID, rows[1].ID)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("unmet expectations: %v", err)
+	}
+}
+
+func TestGetSingleDateReport_HandlesNoRowsAndPropagatesDBError(t *testing.T) {
+	t.Run("sql.ErrNoRows returns nil run", func(t *testing.T) {
+		db, mock := newMockReconDB(t)
+		repo := NewReconciliationRepository(db)
+
+		mock.ExpectQuery(`FROM reconciliation_runs WHERE target_date = \?`).
+			WithArgs("2026-12-15").
+			WillReturnError(sql.ErrNoRows)
+		mock.ExpectQuery(`FROM reconciliation_items`).
+			WithArgs("2026-12-15", 50).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "category", "severity", "action_note", "pg_id", "link_id", "reference_id", "order_id", "pg_status", "sys_status", "pg_amount", "sys_amount", "completed_at", "paid_at", "resolved"}))
+
+		report, err := repo.GetSingleDateReport(context.Background(), "2026-12-15", "ALL", false, 50)
+		if err != nil {
+			t.Fatalf("expected nil error on sql.ErrNoRows, got %v", err)
+		}
+		if report.Run != nil {
+			t.Fatalf("expected nil Run, got %+v", report.Run)
+		}
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Fatalf("unmet expectations: %v", err)
+		}
+	})
+
+	t.Run("db error propagates", func(t *testing.T) {
+		db, mock := newMockReconDB(t)
+		repo := NewReconciliationRepository(db)
+
+		mock.ExpectQuery(`FROM reconciliation_runs WHERE target_date = \?`).
+			WithArgs("2026-12-15").
+			WillReturnError(errors.New("db timeout"))
+
+		if _, err := repo.GetSingleDateReport(context.Background(), "2026-12-15", "ALL", false, 50); err == nil || !strings.Contains(err.Error(), "db timeout") {
+			t.Fatalf("expected propagated db timeout error, got %v", err)
+		}
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Fatalf("unmet expectations: %v", err)
+		}
+	})
+}
+
+func TestGetUnsettledFundsBreakdown(t *testing.T) {
+	db, mock := newMockReconDB(t)
+	repo := NewFlipPaymentRepository(db)
+	minPaid := "2026-12-14"
+
+	mock.ExpectQuery(`FROM pg_flip_payments.*GROUP BY paid_date`).
+		WithArgs("2026-12-12", minPaid).
+		WillReturnRows(sqlmock.NewRows([]string{"paid_date", "trx_count", "total_amount", "is_late"}).
+			AddRow("2026-12-14", int64(2), int64(20000), false).
+			AddRow("2026-12-11", int64(1), int64(15000), true))
+	mock.ExpectQuery(`FROM pg_flip_payments.*GROUP BY COALESCE\(sender_bank, 'unknown'\)`).
+		WithArgs(minPaid).
+		WillReturnRows(sqlmock.NewRows([]string{"sender_bank", "trx_count", "total_amount"}).
+			AddRow("bca", int64(3), int64(35000)))
+	mock.ExpectQuery(`FROM pg_flip_payments.*LIMIT \?`).
+		WithArgs(minPaid, 5).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "link_id", "reference_id", "sender_bank", "amount", "created_at", "completed_at", "settlement_status", "late_alerted_at"}).
+			AddRow("P1", "1001", "INV1", "bca", int64(15000), "2026-12-11 10:00:00", "2026-12-11 10:01:00", "Pending", nil))
+
+	res, err := repo.GetUnsettledFundsBreakdown(context.Background(), "2026-12-12", &minPaid, 5)
+	if err != nil {
+		t.Fatalf("GetUnsettledFundsBreakdown error: %v", err)
+	}
+	if res.Totals.TotalCount != 3 || res.Totals.TotalAmount != 35000 || res.Totals.LateCount != 1 || res.Totals.LateAmount != 15000 {
+		t.Fatalf("unexpected totals: %+v", res.Totals)
+	}
+	if len(res.ByBank) != 1 || len(res.Samples) != 1 {
+		t.Fatalf("unexpected breakdown/samples: %+v", res)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("unmet expectations: %v", err)
+	}
+}
+
+func TestGetDailySettlementTotals(t *testing.T) {
+	db, mock := newMockReconDB(t)
+	repo := NewFlipPaymentRepository(db)
+
+	mock.ExpectQuery(`GROUP BY settlement_day`).
+		WithArgs("2026-12-10", "2026-12-15").
+		WillReturnRows(sqlmock.NewRows([]string{"settlement_day", "trx_count", "total_amount", "total_settlement_amount", "total_settlement_fee", "disbursement_count", "disbursement_first", "disbursement_last"}).
+			AddRow("2026-12-15", int64(2), int64(30000), int64(29000), int64(1000), int64(1), "D1", "D1"))
+	mock.ExpectQuery(`GROUP BY settlement_day, COALESCE\(sender_bank, 'unknown'\)`).
+		WithArgs("2026-12-10", "2026-12-15").
+		WillReturnRows(sqlmock.NewRows([]string{"settlement_day", "sender_bank", "trx_count", "total_amount", "total_settlement_amount", "total_settlement_fee"}).
+			AddRow("2026-12-15", "qris", int64(2), int64(30000), int64(29000), int64(1000)))
+
+	res, err := repo.GetDailySettlementTotals(context.Background(), "2026-12-10", "2026-12-15")
+	if err != nil {
+		t.Fatalf("GetDailySettlementTotals error: %v", err)
+	}
+	if len(res.Days) != 1 || res.Days[0].TotalSettlementAmount != 29000 || len(res.ByBank) != 1 {
+		t.Fatalf("unexpected settlement totals: %+v", res)
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatalf("unmet expectations: %v", err)

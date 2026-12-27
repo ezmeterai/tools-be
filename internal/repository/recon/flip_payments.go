@@ -469,8 +469,12 @@ func (r *MySQLFlipPaymentRepository) SearchFlipPaymentsByIdentifiers(ctx context
 	if len(invVals) > 0 || len(otherVals) > 0 {
 		tasks = append(tasks, colTask{col: "reference_id", vals: append(append([]string{}, invVals...), otherVals...)})
 	}
-	if len(pgpwfVals) > 0 || len(otherVals) > 0 {
-		tasks = append(tasks, colTask{col: "id", vals: append(append([]string{}, pgpwfVals...), otherVals...)})
+	if len(pgpwfVals) > 0 || len(numVals) > 0 || len(otherVals) > 0 {
+		idVals := make([]string, 0, len(pgpwfVals)+len(numVals)+len(otherVals))
+		idVals = append(idVals, pgpwfVals...)
+		idVals = append(idVals, numVals...)
+		idVals = append(idVals, otherVals...)
+		tasks = append(tasks, colTask{col: "id", vals: idVals})
 	}
 	if len(numVals) > 0 || len(otherVals) > 0 {
 		tasks = append(tasks, colTask{col: "link_id", vals: append(append([]string{}, numVals...), otherVals...)})
