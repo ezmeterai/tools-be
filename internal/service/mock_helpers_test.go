@@ -177,12 +177,14 @@ func (m *mockNotifier) SendGroupMessage(_ context.Context, msg string) (bool, er
 }
 
 type mockSyncRunRepo struct {
-	mu             sync.Mutex
-	nextID         int64
-	partialRun     *domain.PartialSyncRun
-	finishedStatus string
-	finishedPages  int
-	finishedRows   int
+	mu              sync.Mutex
+	nextID          int64
+	partialRun      *domain.PartialSyncRun
+	markedRunningID int64
+	finishedStatus  string
+	finishedPages   int
+	finishedRows    int
+	finishedErrMsg  *string
 }
 
 func (m *mockSyncRunRepo) CreateSyncRun(_ context.Context, _ string, _, _ *string) (int64, error) {
@@ -200,16 +202,20 @@ func (m *mockSyncRunRepo) GetLatestPartialDailySync(_ context.Context, _, _ stri
 	return m.partialRun, nil
 }
 
-func (m *mockSyncRunRepo) MarkSyncRunRunning(_ context.Context, _ int64) error {
+func (m *mockSyncRunRepo) MarkSyncRunRunning(_ context.Context, id int64) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.markedRunningID = id
 	return nil
 }
 
-func (m *mockSyncRunRepo) FinishSyncRun(_ context.Context, _ int64, status string, pages, rows int, _ map[string]any, _ *string) error {
+func (m *mockSyncRunRepo) FinishSyncRun(_ context.Context, _ int64, status string, pages, rows int, _ map[string]any, errMsg *string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.finishedStatus = status
 	m.finishedPages = pages
 	m.finishedRows = rows
+	m.finishedErrMsg = errMsg
 	return nil
 }
 

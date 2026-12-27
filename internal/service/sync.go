@@ -129,7 +129,7 @@ func (s *SyncService) RunRollingSync(ctx context.Context, opts domain.SyncOption
 
 	explicitResume := opts.StartFromPage != nil && *opts.StartFromPage > 1
 	var existingPartial *domain.PartialSyncRun
-	if opts.StartFromPage == nil && opts.MaxPages == nil && stopBeforeDate == nil {
+	if opts.StartFromPage == nil && stopBeforeDate == nil {
 		var err error
 		existingPartial, err = s.syncRepo.GetLatestPartialDailySync(ctx, startDate, queryEndDate)
 		if err != nil {
