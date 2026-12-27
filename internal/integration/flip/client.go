@@ -94,11 +94,30 @@ func (c *DirectClient) callDirect(ctx context.Context, targetURL string) (domain
 	}
 
 	basicAuth := base64.StdEncoding.EncodeToString([]byte(creds.APIKey + ":"))
+	return doWithRetry(ctx, c.httpClient, c.maxRetries, c.retryBaseDelay, "Flip API", func(ctx context.Context) (*http.Request, error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Authorization", "Basic "+basicAuth)
+		req.Header.Set("Accept", "application/json")
+		req.Header.Set("User-Agent", "ezmeterai-mcp-go/1.0")
+		return req, nil
+	})
+}
 
+func doWithRetry(
+	ctx context.Context,
+	httpClient *http.Client,
+	maxRetries int,
+	retryBaseDelay time.Duration,
+	errLabel string,
+	buildReq func(context.Context) (*http.Request, error),
+) (domain.FlipPaymentListResponse, error) {
 	var lastErr error
-	for attempt := 0; attempt <= c.maxRetries; attempt++ {
+	for attempt := 0; attempt <= maxRetries; attempt++ {
 		if attempt > 0 {
-			backoff := c.retryBaseDelay * time.Duration(attempt)
+			backoff := retryBaseDelay * time.Duration(attempt)
 			select {
 			case <-ctx.Done():
 				return domain.FlipPaymentListResponse{}, ctx.Err()
@@ -106,15 +125,12 @@ func (c *DirectClient) callDirect(ctx context.Context, targetURL string) (domain
 			}
 		}
 
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
+		req, err := buildReq(ctx)
 		if err != nil {
 			return domain.FlipPaymentListResponse{}, err
 		}
-		req.Header.Set("Authorization", "Basic "+basicAuth)
-		req.Header.Set("Accept", "application/json")
-		req.Header.Set("User-Agent", "ezmeterai-mcp-go/1.0")
 
-		resp, err := c.httpClient.Do(req)
+		resp, err := httpClient.Do(req)
 		if err != nil {
 			if ctx.Err() != nil {
 				return domain.FlipPaymentListResponse{}, ctx.Err()
@@ -131,13 +147,13 @@ func (c *DirectClient) callDirect(ctx context.Context, targetURL string) (domain
 		}
 
 		if resp.StatusCode >= 500 || resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == 499 {
-			lastErr = fmt.Errorf("Flip API HTTP %d", resp.StatusCode)
+			lastErr = fmt.Errorf("%s HTTP %d", errLabel, resp.StatusCode)
 			continue
 		}
 
 		parsed, decodeErr := decodePaymentListResponse(respBytes)
 		if decodeErr != nil {
-			if resp.StatusCode >= 200 && resp.StatusCode < 300 && attempt < c.maxRetries {
+			if resp.StatusCode >= 200 && resp.StatusCode < 300 && attempt < maxRetries {
 				lastErr = decodeErr
 				continue
 			}
@@ -224,21 +240,16 @@ type forwardRequest struct {
 // FetchPaymentsPage calls GET /v3/pwf/payment via forwarder.
 func (c *ForwarderClient) FetchPaymentsPage(ctx context.Context, params FetchPageParams) (domain.FlipPaymentListResponse, error) {
 	targetURL := buildPaymentsPageURL(c.flipAPIBase, params)
-	return c.callViaForwarder(ctx, targetURL, http.MethodGet, nil)
+	return c.callViaForwarder(ctx, targetURL)
 }
 
 // FetchSingleLinkPayments calls GET /v3/pwf/{linkId}/payment?sort_type=sort_desc via forwarder.
 func (c *ForwarderClient) FetchSingleLinkPayments(ctx context.Context, linkID string) (domain.FlipPaymentListResponse, error) {
 	targetURL := buildSingleLinkPaymentsURL(c.flipAPIBase, linkID)
-	return c.callViaForwarder(ctx, targetURL, http.MethodGet, nil)
+	return c.callViaForwarder(ctx, targetURL)
 }
 
-func (c *ForwarderClient) callViaForwarder(
-	ctx context.Context,
-	targetURL string,
-	method string,
-	body any,
-) (domain.FlipPaymentListResponse, error) {
+func (c *ForwarderClient) callViaForwarder(ctx context.Context, targetURL string) (domain.FlipPaymentListResponse, error) {
 	creds, err := c.settings.GetFlipSetting(ctx)
 	if err != nil {
 		return domain.FlipPaymentListResponse{}, err
@@ -250,96 +261,27 @@ func (c *ForwarderClient) callViaForwarder(
 	basicAuth := base64.StdEncoding.EncodeToString([]byte(creds.APIKey + ":"))
 	payload := forwardRequest{
 		TargetURL: targetURL,
-		Method:    method,
+		Method:    http.MethodGet,
 		Headers: map[string]string{
 			"Accept":        "application/json",
 			"Content-Type":  "application/json",
 			"Authorization": "Basic " + basicAuth,
 		},
 	}
-	if body != nil {
-		if s, ok := body.(string); ok {
-			payload.Body = s
-		} else {
-			b, mErr := json.Marshal(body)
-			if mErr != nil {
-				return domain.FlipPaymentListResponse{}, mErr
-			}
-			payload.Body = string(b)
-		}
-	}
 	payloadBytes, err := json.Marshal(payload)
 	if err != nil {
 		return domain.FlipPaymentListResponse{}, err
 	}
 
-	var lastErr error
-	for attempt := 0; attempt <= c.maxRetries; attempt++ {
-		if attempt > 0 {
-			backoff := c.retryBaseDelay * time.Duration(attempt)
-			select {
-			case <-ctx.Done():
-				return domain.FlipPaymentListResponse{}, ctx.Err()
-			case <-time.After(backoff):
-			}
-		}
-
+	return doWithRetry(ctx, c.httpClient, c.maxRetries, c.retryBaseDelay, "Flip forwarder", func(ctx context.Context) (*http.Request, error) {
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.forwardEndpoint, bytes.NewReader(payloadBytes))
 		if err != nil {
-			return domain.FlipPaymentListResponse{}, err
+			return nil, err
 		}
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("x-forward-auth", creds.ForwardSecret)
-
-		resp, err := c.httpClient.Do(req)
-		if err != nil {
-			if ctx.Err() != nil {
-				return domain.FlipPaymentListResponse{}, ctx.Err()
-			}
-			lastErr = err
-			continue
-		}
-
-		respBytes, readErr := io.ReadAll(resp.Body)
-		_ = resp.Body.Close()
-		if readErr != nil {
-			lastErr = readErr
-			continue
-		}
-
-		if resp.StatusCode >= 500 || resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == 499 {
-			lastErr = fmt.Errorf("Flip forwarder HTTP %d", resp.StatusCode)
-			continue
-		}
-
-		parsed, decodeErr := decodePaymentListResponse(respBytes)
-		if decodeErr != nil {
-			if resp.StatusCode >= 200 && resp.StatusCode < 300 && attempt < c.maxRetries {
-				lastErr = decodeErr
-				continue
-			}
-			clean := sanitizeHTMLText(string(respBytes))
-			if len(clean) > 600 {
-				clean = clean[:600]
-			}
-			return domain.FlipPaymentListResponse{}, fmt.Errorf("Flip non-JSON response (HTTP %d): %s", resp.StatusCode, clean)
-		}
-
-		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			snippet := string(bytes.TrimSpace(respBytes))
-			if len(snippet) > 400 {
-				snippet = snippet[:400]
-			}
-			return domain.FlipPaymentListResponse{}, fmt.Errorf("Flip API HTTP %d: %s", resp.StatusCode, snippet)
-		}
-
-		return parsed, nil
-	}
-
-	if lastErr != nil {
-		return domain.FlipPaymentListResponse{}, lastErr
-	}
-	return domain.FlipPaymentListResponse{}, errors.New("Flip request failed after retries")
+		return req, nil
+	})
 }
 
 // decodePaymentListResponse decodes Flip list JSON while preserving raw item JSON and BigInt precision.

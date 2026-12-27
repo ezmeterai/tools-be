@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"flag"
@@ -33,7 +32,7 @@ func main() {
 	portFlag := flag.String("port", "", "override PORT for HTTP transport")
 	flag.Parse()
 
-	if err := loadDotEnv(*envPath); err != nil {
+	if err := config.LoadDotEnv(*envPath); err != nil {
 		fmt.Fprintf(os.Stderr, "failed to load %s: %v\n", *envPath, err)
 		os.Exit(1)
 	}
@@ -146,41 +145,4 @@ func main() {
 		os.Exit(1)
 	}
 	logger.Info("mcp-go shutdown complete")
-}
-
-func loadDotEnv(path string) error {
-	if strings.TrimSpace(path) == "" {
-		return nil
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
-		}
-		return err
-	}
-	defer func() { _ = f.Close() }()
-
-	scanner := bufio.NewScanner(f)
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		idx := strings.IndexByte(line, '=')
-		if idx <= 0 {
-			continue
-		}
-		key := strings.TrimSpace(line[:idx])
-		val := strings.TrimSpace(line[idx+1:])
-		if len(val) >= 2 && ((val[0] == '"' && val[len(val)-1] == '"') || (val[0] == '\'' && val[len(val)-1] == '\'')) {
-			val = val[1 : len(val)-1]
-		}
-		if _, exists := os.LookupEnv(key); !exists {
-			if err := os.Setenv(key, val); err != nil {
-				return err
-			}
-		}
-	}
-	return scanner.Err()
 }

@@ -1,6 +1,10 @@
 package config
 
-import "testing"
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
 
 func setRequiredDBEnv(t *testing.T) {
 	t.Helper()
@@ -56,5 +60,43 @@ func TestLoad_FlipDirectExplicitOverride(t *testing.T) {
 	}
 	if !cfg.FlipDirect {
 		t.Fatal("expected FlipDirect=true when explicitly set")
+	}
+}
+
+func TestLoadDotEnv(t *testing.T) {
+	if err := LoadDotEnv(""); err != nil {
+		t.Fatalf("empty path should return nil, got %v", err)
+	}
+	if err := LoadDotEnv(filepath.Join(t.TempDir(), "missing.env")); err != nil {
+		t.Fatalf("missing file should return nil, got %v", err)
+	}
+
+	envFile := filepath.Join(t.TempDir(), ".env")
+	content := "# comment\n\nTEST_DOTENV_PLAIN=hello\nTEST_DOTENV_DQ=\"quoted value\"\nTEST_DOTENV_SQ='single'\nTEST_DOTENV_PRESET=fromfile\nINVALID_LINE\n"
+	if err := os.WriteFile(envFile, []byte(content), 0o600); err != nil {
+		t.Fatalf("write temp env: %v", err)
+	}
+	t.Setenv("TEST_DOTENV_PLAIN", "")
+	t.Setenv("TEST_DOTENV_DQ", "")
+	t.Setenv("TEST_DOTENV_SQ", "")
+	_ = os.Unsetenv("TEST_DOTENV_PLAIN")
+	_ = os.Unsetenv("TEST_DOTENV_DQ")
+	_ = os.Unsetenv("TEST_DOTENV_SQ")
+	t.Setenv("TEST_DOTENV_PRESET", "existing")
+
+	if err := LoadDotEnv(envFile); err != nil {
+		t.Fatalf("LoadDotEnv failed: %v", err)
+	}
+	if got := os.Getenv("TEST_DOTENV_PLAIN"); got != "hello" {
+		t.Fatalf("TEST_DOTENV_PLAIN = %q, want hello", got)
+	}
+	if got := os.Getenv("TEST_DOTENV_DQ"); got != "quoted value" {
+		t.Fatalf("TEST_DOTENV_DQ = %q, want 'quoted value'", got)
+	}
+	if got := os.Getenv("TEST_DOTENV_SQ"); got != "single" {
+		t.Fatalf("TEST_DOTENV_SQ = %q, want single", got)
+	}
+	if got := os.Getenv("TEST_DOTENV_PRESET"); got != "existing" {
+		t.Fatalf("TEST_DOTENV_PRESET = %q, want existing (must not overwrite)", got)
 	}
 }
