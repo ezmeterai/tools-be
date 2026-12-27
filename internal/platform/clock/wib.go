@@ -37,10 +37,8 @@ func (RealClock) Now() time.Time {
 
 // MysqlLookupRange represents the WIB literal timestamp bounds for a single day.
 type MysqlLookupRange struct {
-	WIBStart        string
-	WIBEnd          string
-	ShiftedStart    string
-	PaidEndExtended string
+	WIBStart string
+	WIBEnd   string
 }
 
 // NowWIB returns current time in Asia/Jakarta.
@@ -56,11 +54,6 @@ func NowISOWIB() string {
 // TodayWIB returns current WIB calendar date formatted as "YYYY-MM-DD".
 func TodayWIB() string {
 	return NowWIB().Format("2006-01-02")
-}
-
-// NowWIBFrom returns t converted to Asia/Jakarta.
-func NowWIBFrom(t time.Time) time.Time {
-	return t.In(WIBLoc)
 }
 
 // FormatISOWIB formats t in WIB as "YYYY-MM-DD HH:mm:ss".
@@ -144,10 +137,8 @@ func WIBDateToMysqlLookupRange(dateStr string) (MysqlLookupRange, error) {
 		return MysqlLookupRange{}, err
 	}
 	return MysqlLookupRange{
-		WIBStart:        dateStr + " 00:00:00",
-		WIBEnd:          nextDay + " 00:00:00",
-		ShiftedStart:    dateStr + " 07:00:00",
-		PaidEndExtended: nextDay + " 07:00:00",
+		WIBStart: dateStr + " 00:00:00",
+		WIBEnd:   nextDay + " 00:00:00",
 	}, nil
 }
 
@@ -179,19 +170,6 @@ func NormalizeMysqlDateTime(val *string) *string {
 		s += " 00:00:00"
 	}
 	return &s
-}
-
-// ExtractDatePart returns the YYYY-MM-DD prefix of a timestamp string if present.
-func ExtractDatePart(ts *string) *string {
-	if ts == nil {
-		return nil
-	}
-	trimmed := strings.TrimSpace(*ts)
-	if len(trimmed) < 10 {
-		return nil
-	}
-	part := trimmed[:10]
-	return &part
 }
 
 // FormatRupiah formats an integer IDR amount using Indonesian dot grouping, e.g. "Rp 1.234.567".

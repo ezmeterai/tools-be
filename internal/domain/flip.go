@@ -170,12 +170,6 @@ type CompactFlipPayment struct {
 	RefNo            *string `json:"ref_no"`
 }
 
-// PendingSettlementGroup summarizes unsettled successful transactions per date.
-type PendingSettlementGroup struct {
-	CreatedDate  string `db:"created_date" json:"created_date"`
-	PendingCount int64  `db:"pending_count" json:"pending_count"`
-}
-
 // UnsettledDateBreakdown holds unsettled totals grouped by paid_date.
 type UnsettledDateBreakdown struct {
 	PaidDate    string `db:"paid_date" json:"paid_date"`

@@ -53,7 +53,7 @@ func TestExtractNumericFlipLinkID(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			got := ExtractNumericFlipLinkID(json.RawMessage(tc.details), tc.ref)
+			got := domain.ExtractNumericFlipLinkID(json.RawMessage(tc.details), tc.ref)
 			if tc.want == "" {
 				if got != nil {
 					t.Fatalf("expected nil, got %q", *got)

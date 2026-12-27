@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/ezmeterai/mcp-go/internal/config"
 	"github.com/ezmeterai/mcp-go/internal/domain"
@@ -15,21 +14,19 @@ import (
 	"golang.org/x/sync/errgroup"
 )
 
-// SyncService orchestrates Flip payment synchronization and backfill queue processing.
+// SyncService orchestrates Flip payment synchronization.
 type SyncService struct {
-	reconFlip    recon.FlipPaymentRepository
-	syncRepo     recon.SyncRunRepository
-	backfillRepo recon.BackfillRepository
-	flipClient   flip.Client
-	cfg          config.Config
-	clk          clock.Clock
+	reconFlip  recon.FlipPaymentRepository
+	syncRepo   recon.SyncRunRepository
+	flipClient flip.Client
+	cfg        config.Config
+	clk        clock.Clock
 }
 
 // NewSyncService creates a SyncService.
 func NewSyncService(
 	reconFlip recon.FlipPaymentRepository,
 	syncRepo recon.SyncRunRepository,
-	backfillRepo recon.BackfillRepository,
 	flipClient flip.Client,
 	cfg config.Config,
 	clk clock.Clock,
@@ -38,12 +35,11 @@ func NewSyncService(
 		clk = clock.RealClock{}
 	}
 	return &SyncService{
-		reconFlip:    reconFlip,
-		syncRepo:     syncRepo,
-		backfillRepo: backfillRepo,
-		flipClient:   flipClient,
-		cfg:          cfg,
-		clk:          clk,
+		reconFlip:  reconFlip,
+		syncRepo:   syncRepo,
+		flipClient: flipClient,
+		cfg:        cfg,
+		clk:        clk,
 	}
 }
 
@@ -63,9 +59,6 @@ func (s *SyncService) RunRollingSync(ctx context.Context, opts domain.SyncOption
 	}
 	if opts.MaxPages != nil && *opts.MaxPages < 1 {
 		return domain.SyncResult{}, fmt.Errorf("maxPages must be an integer >= 1, received %d", *opts.MaxPages)
-	}
-	if opts.KnownTotalPage != nil && *opts.KnownTotalPage < 1 {
-		return domain.SyncResult{}, fmt.Errorf("knownTotalPage must be an integer >= 1, received %d", *opts.KnownTotalPage)
 	}
 
 	today := clock.TodayWIBFrom(s.clk.Now())
@@ -124,8 +117,8 @@ func (s *SyncService) RunRollingSync(ctx context.Context, opts domain.SyncOption
 
 	var (
 		runID             int64
-		pagesFetched      = opts.InitialPagesFetched
-		recordsUpserted   = opts.InitialRecordsUpserted
+		pagesFetched      int
+		recordsUpserted   int
 		startFromPage     = 1
 		runStartPage      = 1
 		totalDataReported int
@@ -157,9 +150,6 @@ func (s *SyncService) RunRollingSync(ctx context.Context, opts domain.SyncOption
 		startFromPage = *opts.StartFromPage
 		runStartPage = startFromPage
 		lastPage = startFromPage - 1
-		if opts.KnownTotalPage != nil {
-			totalPageReported = *opts.KnownTotalPage
-		}
 	case existingPartial != nil:
 		runID = existingPartial.ID
 		pagesFetched = existingPartial.PagesFetched
@@ -221,7 +211,7 @@ func (s *SyncService) RunRollingSync(ctx context.Context, opts domain.SyncOption
 
 	stoppedEarlyByDate := false
 	needsProbe := (startFromPage == 1 && totalPageReported == 0) ||
-		(explicitResume && opts.KnownTotalPage == nil) ||
+		explicitResume ||
 		(existingPartial != nil && totalPageReported <= 0)
 
 	if needsProbe {
@@ -268,16 +258,6 @@ func (s *SyncService) RunRollingSync(ctx context.Context, opts domain.SyncOption
 			"lastPage":          lastPage,
 		}); err != nil {
 			return failRun(err)
-		}
-		if opts.OnBatchProgress != nil {
-			if err := opts.OnBatchProgress(domain.SyncBatchProgress{
-				LastPage:        lastPage,
-				TotalPage:       totalPageReported,
-				PagesFetched:    pagesFetched,
-				RecordsUpserted: recordsUpserted,
-			}); err != nil {
-				return failRun(err)
-			}
 		}
 		startFromPage = probePage + 1
 	}
@@ -374,17 +354,6 @@ func (s *SyncService) RunRollingSync(ctx context.Context, opts domain.SyncOption
 					writeCh <- err
 					return
 				}
-				if opts.OnBatchProgress != nil {
-					if err := opts.OnBatchProgress(domain.SyncBatchProgress{
-						LastPage:        lastPage,
-						TotalPage:       totalPageReported,
-						PagesFetched:    pagesFetched,
-						RecordsUpserted: recordsUpserted,
-					}); err != nil {
-						writeCh <- err
-						return
-					}
-				}
 				writeCh <- nil
 			}(combinedRows, batchLen, batchLastPage)
 
@@ -432,110 +401,6 @@ func (s *SyncService) RunRollingSync(ctx context.Context, opts domain.SyncOption
 		LastPage:          lastPage,
 		Truncated:         truncated,
 		Done:              done,
-	}, nil
-}
-
-// RunNextBackfillJob claims and executes the next pending/retryable/stalled job in backfill_queue.
-func (s *SyncService) RunNextBackfillJob(ctx context.Context) (domain.BackfillResult, error) {
-	livenessCutoff := clock.FormatISOWIB(s.clk.Now().Add(-3 * time.Minute))
-	activeCount, err := s.backfillRepo.CountActiveBackfillJobs(ctx, livenessCutoff)
-	if err != nil {
-		return domain.BackfillResult{}, err
-	}
-	const maxConcurrent = 2
-	if activeCount >= maxConcurrent {
-		return domain.BackfillResult{
-			Skipped: true,
-			Reason:  fmt.Sprintf("max concurrent (%d) backfill already running", maxConcurrent),
-		}, nil
-	}
-
-	nextJob, err := s.backfillRepo.FindNextBackfillJob(ctx, livenessCutoff)
-	if err != nil {
-		return domain.BackfillResult{}, err
-	}
-	if nextJob == nil {
-		return domain.BackfillResult{
-			Skipped: true,
-			Reason:  "no pending/retryable backfill",
-		}, nil
-	}
-
-	isResume := nextJob.LastPage > 0 && nextJob.TotalPage > 0
-	nextRetry := nextJob.RetryCount
-	if nextJob.Status != "pending" {
-		nextRetry++
-	}
-	claimed, err := s.backfillRepo.ClaimBackfillJob(ctx, nextJob.ID, nextJob.Status, nextRetry)
-	if err != nil {
-		return domain.BackfillResult{}, err
-	}
-	if !claimed {
-		return domain.BackfillResult{
-			Skipped: true,
-			Reason:  "job claimed concurrently",
-		}, nil
-	}
-
-	startPage := 1
-	var knownTotalPage *int
-	initialPages := 0
-	initialUpserted := 0
-	if isResume {
-		startPage = nextJob.LastPage + 1
-		tp := nextJob.TotalPage
-		knownTotalPage = &tp
-		initialPages = nextJob.PagesFetched
-		initialUpserted = nextJob.RecordsUpserted
-	}
-
-	startDate := nextJob.StartDate
-	endDate := nextJob.EndDate
-	syncRes, err := s.RunRollingSync(ctx, domain.SyncOptions{
-		StartDate:              &startDate,
-		EndDate:                &endDate,
-		StartFromPage:          &startPage,
-		KnownTotalPage:         knownTotalPage,
-		InitialPagesFetched:    initialPages,
-		InitialRecordsUpserted: initialUpserted,
-		OnBatchProgress: func(p domain.SyncBatchProgress) error {
-			return s.backfillRepo.UpdateBackfillProgress(ctx, nextJob.ID, p.LastPage, p.TotalPage, p.PagesFetched, p.RecordsUpserted)
-		},
-	})
-	if err != nil {
-		_ = s.backfillRepo.FailBackfillJob(context.Background(), nextJob.ID, err.Error())
-		return domain.BackfillResult{}, err
-	}
-
-	nextStatus := "pending"
-	var finishedAt *string
-	if syncRes.Done {
-		nextStatus = "done"
-		doneStr := clock.FormatISOWIB(s.clk.Now())
-		finishedAt = &doneStr
-	}
-	totalPage := syncRes.TotalPageReported
-	if totalPage == 0 {
-		totalPage = nextJob.TotalPage
-	}
-	if err := s.backfillRepo.FinishBackfillJob(
-		ctx,
-		nextJob.ID,
-		nextStatus,
-		syncRes.LastPage,
-		totalPage,
-		syncRes.PagesFetched,
-		syncRes.RecordsUpserted,
-		finishedAt,
-	); err != nil {
-		return domain.BackfillResult{}, err
-	}
-
-	return domain.BackfillResult{
-		Skipped:         false,
-		JobID:           nextJob.ID,
-		ResumedFromPage: startPage,
-		Sync:            &syncRes,
 	}, nil
 }
 

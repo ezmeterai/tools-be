@@ -79,7 +79,6 @@ func main() {
 	flipPaymentRepo := recon.NewFlipPaymentRepository(pools.Recon)
 	reconRepo := recon.NewReconciliationRepository(pools.Recon)
 	syncRunRepo := recon.NewSyncRunRepository(pools.Recon)
-	backfillRepo := recon.NewBackfillRepository(pools.Recon)
 	sysOrdersRepo := sys.NewOrdersRepository(pools.Sys)
 
 	// Integrations
@@ -91,7 +90,7 @@ func main() {
 	settlementSvc := service.NewSettlementService(flipPaymentRepo, cfg.SettlementLateDays, clk)
 	searchSvc := service.NewSearchService(flipPaymentRepo, sysOrdersRepo, flipClient)
 	reconcileSvc := service.NewReconcileService(flipPaymentRepo, reconRepo, sysOrdersRepo, flipClient, notifier, clk)
-	syncSvc := service.NewSyncService(flipPaymentRepo, syncRunRepo, backfillRepo, flipClient, cfg, clk)
+	syncSvc := service.NewSyncService(flipPaymentRepo, syncRunRepo, flipClient, cfg, clk)
 
 	// MCP Tool Registry & JSON-RPC 2.0 Dispatcher
 	registry := mcp.NewToolRegistry(mcp.ToolDeps{

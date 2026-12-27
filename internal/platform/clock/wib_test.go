@@ -72,9 +72,7 @@ func TestWIBDateToMysqlLookupRange(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if rng.WIBStart != "2026-03-31 00:00:00" ||
-		rng.WIBEnd != "2026-04-01 00:00:00" ||
-		rng.ShiftedStart != "2026-03-31 07:00:00" ||
-		rng.PaidEndExtended != "2026-04-01 07:00:00" {
+		rng.WIBEnd != "2026-04-01 00:00:00" {
 		t.Fatalf("unexpected range: %+v", rng)
 	}
 }

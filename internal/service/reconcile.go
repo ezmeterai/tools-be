@@ -2,7 +2,6 @@ package service
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -15,16 +14,6 @@ import (
 	"github.com/ezmeterai/mcp-go/internal/repository/sys"
 	"golang.org/x/sync/errgroup"
 )
-
-// IsNumericFlipLinkID checks whether val is a numeric Flip link_id (>= 5 digits).
-func IsNumericFlipLinkID(val string) bool {
-	return domain.IsNumericFlipLinkID(val)
-}
-
-// ExtractNumericFlipLinkID extracts numeric Flip link_id from payment_details or reference.
-func ExtractNumericFlipLinkID(paymentDetails json.RawMessage, reference *string) *string {
-	return domain.ExtractNumericFlipLinkID(paymentDetails, reference)
-}
 
 // ReconcileService orchestrates daily and per-invoice reconciliation between Flip and ezmeterai.
 type ReconcileService struct {

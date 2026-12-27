@@ -12,7 +12,6 @@ import (
 func TestSyncService_SingleDayTodayUsesDescAndEarlyStops(t *testing.T) {
 	pgRepo := &mockFlipPaymentRepo{}
 	syncRepo := &mockSyncRunRepo{}
-	backfillRepo := &mockBackfillRepo{}
 
 	var capturedSortType string
 	flipClient := &mockFlipClient{
@@ -32,7 +31,7 @@ func TestSyncService_SingleDayTodayUsesDescAndEarlyStops(t *testing.T) {
 		},
 	}
 
-	svc := NewSyncService(pgRepo, syncRepo, backfillRepo, flipClient, config.Config{
+	svc := NewSyncService(pgRepo, syncRepo, flipClient, config.Config{
 		LookbackDays: 2,
 		FlipPageSize: 200,
 	}, fixedClock{t: wibTime(2026, 12, 16, 12, 0)})
@@ -56,18 +55,9 @@ func TestSyncService_SingleDayTodayUsesDescAndEarlyStops(t *testing.T) {
 	}
 }
 
-func TestSyncService_PipelinedMultiPageAndBackfill(t *testing.T) {
+func TestSyncService_PipelinedMultiPage(t *testing.T) {
 	pgRepo := &mockFlipPaymentRepo{}
 	syncRepo := &mockSyncRunRepo{}
-	backfillRepo := &mockBackfillRepo{
-		nextJob: &domain.BackfillJob{
-			ID:        7,
-			StartDate: "2026-12-01",
-			EndDate:   "2026-12-05",
-			Status:    "pending",
-		},
-		claimed: true,
-	}
 
 	flipClient := &mockFlipClient{
 		fetchPageFn: func(params flip.FetchPageParams) (domain.FlipPaymentListResponse, error) {
@@ -89,22 +79,24 @@ func TestSyncService_PipelinedMultiPageAndBackfill(t *testing.T) {
 		},
 	}
 
-	svc := NewSyncService(pgRepo, syncRepo, backfillRepo, flipClient, config.Config{
+	svc := NewSyncService(pgRepo, syncRepo, flipClient, config.Config{
 		LookbackDays: 2,
 		FlipPageSize: 1,
 	}, fixedClock{t: wibTime(2026, 12, 16, 12, 0)})
 
-	res, err := svc.RunNextBackfillJob(context.Background())
+	startDate := "2026-12-01"
+	endDate := "2026-12-05"
+	res, err := svc.RunRollingSync(context.Background(), domain.SyncOptions{
+		StartDate: &startDate,
+		EndDate:   &endDate,
+	})
 	if err != nil {
-		t.Fatalf("RunNextBackfillJob error: %v", err)
+		t.Fatalf("RunRollingSync error: %v", err)
 	}
-	if res.Skipped || res.JobID != 7 || res.Sync == nil || !res.Sync.Done {
-		t.Fatalf("unexpected backfill result: %+v", res)
+	if !res.Done || res.PagesFetched != 3 || res.RecordsUpserted != 3 {
+		t.Fatalf("expected 3 pages and 3 records, got %+v", res)
 	}
-	if res.Sync.PagesFetched != 3 || res.Sync.RecordsUpserted != 3 {
-		t.Fatalf("expected 3 pages and 3 records, got %+v", res.Sync)
-	}
-	if backfillRepo.finishStatus != "done" {
-		t.Fatalf("expected backfill job status done, got %q", backfillRepo.finishStatus)
+	if syncRepo.finishedStatus != "success" {
+		t.Fatalf("expected sync_run status success, got %q", syncRepo.finishedStatus)
 	}
 }

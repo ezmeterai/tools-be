@@ -24,7 +24,6 @@ type FlipPaymentRepository interface {
 	UpsertFlipPayments(ctx context.Context, items []domain.FlipPaymentItem) (int, error)
 	GetFlipSuccessfulForDate(ctx context.Context, targetDate string) ([]domain.PgFlipPayment, error)
 	FindFlipPaymentsByKeys(ctx context.Context, referenceIDs, linkIDs []string) ([]domain.PgFlipPayment, error)
-	GetPendingSettlementGroups(ctx context.Context, paidBeforeDate *string) ([]domain.PendingSettlementGroup, error)
 	GetUnsettledFundsBreakdown(ctx context.Context, lateCutoffDate string, minPaidDate *string, sampleLimit int) (domain.UnsettledBreakdown, error)
 	GetDailySettlementTotals(ctx context.Context, startDate, endDate string) (domain.DailySettlementTotals, error)
 	SearchFlipPaymentsByIdentifier(ctx context.Context, query string) ([]domain.PgFlipPayment, error)
@@ -271,35 +270,6 @@ func (r *MySQLFlipPaymentRepository) FindFlipPaymentsByKeys(ctx context.Context,
 		return nil, err
 	}
 	return results, nil
-}
-
-// GetPendingSettlementGroups summarizes unsettled SUCCESSFUL payments grouped by created date.
-func (r *MySQLFlipPaymentRepository) GetPendingSettlementGroups(ctx context.Context, paidBeforeDate *string) ([]domain.PendingSettlementGroup, error) {
-	var query string
-	var args []any
-	if paidBeforeDate != nil && strings.TrimSpace(*paidBeforeDate) != "" {
-		cutoff := strings.TrimSpace(*paidBeforeDate) + " 00:00:00"
-		query = `SELECT DATE_FORMAT(created_at, '%Y-%m-%d') AS created_date, COUNT(*) AS pending_count
-FROM pg_flip_payments
-WHERE status = 'SUCCESSFUL'
-  AND settlement_date IS NULL
-  AND (completed_at < ? OR (completed_at IS NULL AND created_at < ?))
-GROUP BY DATE_FORMAT(created_at, '%Y-%m-%d')
-ORDER BY created_date ASC`
-		args = []any{cutoff, cutoff}
-	} else {
-		query = `SELECT DATE_FORMAT(created_at, '%Y-%m-%d') AS created_date, COUNT(*) AS pending_count
-FROM pg_flip_payments
-WHERE status = 'SUCCESSFUL'
-  AND settlement_date IS NULL
-GROUP BY DATE_FORMAT(created_at, '%Y-%m-%d')
-ORDER BY created_date ASC`
-	}
-	var rows []domain.PendingSettlementGroup
-	if err := r.db.SelectContext(ctx, &rows, query, args...); err != nil {
-		return nil, fmt.Errorf("get pending settlement groups: %w", err)
-	}
-	return rows, nil
 }
 
 // GetUnsettledFundsBreakdown queries unsettled SUCCESSFUL payments using generated columns

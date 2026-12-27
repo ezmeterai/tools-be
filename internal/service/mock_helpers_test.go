@@ -53,10 +53,6 @@ func (m *mockFlipPaymentRepo) FindFlipPaymentsByKeys(_ context.Context, refIDs, 
 	return m.byKeysResult, nil
 }
 
-func (m *mockFlipPaymentRepo) GetPendingSettlementGroups(_ context.Context, _ *string) ([]domain.PendingSettlementGroup, error) {
-	return nil, nil
-}
-
 func (m *mockFlipPaymentRepo) GetUnsettledFundsBreakdown(_ context.Context, lateCutoffDate string, minPaidDate *string, sampleLimit int) (domain.UnsettledBreakdown, error) {
 	m.lastLateCutoffDate = lateCutoffDate
 	m.lastMinPaidDate = minPaidDate
@@ -214,38 +210,6 @@ func (m *mockSyncRunRepo) FinishSyncRun(_ context.Context, _ int64, status strin
 	m.finishedStatus = status
 	m.finishedPages = pages
 	m.finishedRows = rows
-	return nil
-}
-
-type mockBackfillRepo struct {
-	activeCount  int
-	nextJob      *domain.BackfillJob
-	claimed      bool
-	finishStatus string
-}
-
-func (m *mockBackfillRepo) CountActiveBackfillJobs(_ context.Context, _ string) (int, error) {
-	return m.activeCount, nil
-}
-
-func (m *mockBackfillRepo) FindNextBackfillJob(_ context.Context, _ string) (*domain.BackfillJob, error) {
-	return m.nextJob, nil
-}
-
-func (m *mockBackfillRepo) ClaimBackfillJob(_ context.Context, _ int64, _ string, _ int) (bool, error) {
-	return m.claimed, nil
-}
-
-func (m *mockBackfillRepo) UpdateBackfillProgress(_ context.Context, _ int64, _, _, _, _ int) error {
-	return nil
-}
-
-func (m *mockBackfillRepo) FinishBackfillJob(_ context.Context, _ int64, status string, _, _, _, _ int, _ *string) error {
-	m.finishStatus = status
-	return nil
-}
-
-func (m *mockBackfillRepo) FailBackfillJob(_ context.Context, _ int64, _ string) error {
 	return nil
 }
 
