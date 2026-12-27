@@ -13,7 +13,7 @@ Berdasarkan audit kode pada [flip-recon/src/index.ts](file:///Users/gelen/Dev/ww
 - **Runtime & Hosting:** Cloudflare Worker (`flip-recon`, exposed di `https://tools.ezmeterai.id/mcp`) berbasis Hono + TypeScript.
 - **Storage Recon (R/W):** Cloudflare D1 SQLite (`flip-recon-db`, ID `6a3ea8b7-d941-465b-a3e3-331b70c41e85`) dengan 5 tabel (`pg_flip_payments`, `reconciliation_runs`, `reconciliation_items`, `sync_runs`, `backfill_queue`).
 - **Storage Sistem Utama (R/O):** AWS RDS MySQL (`ezmeterai_production:4000` di `ap-southeast-1`) diakses melalui Cloudflare Hyperdrive (`61a05adb81d44ad3a3be6ac4b04482d3`) + Drizzle ORM (`mysql2`).
-- **Cache:** Cloudflare KV (`84fc0a6abdcb4c8789d3fd5b2000ec11`) untuk caching `app_settings` (`flip`, `easywa`) TTL 300 detik.
+- **Cache:** Tidak ada lagi cache KV/Redis untuk `app_settings` (dihapus 2026-12-27) — kredensial Flip & EasyWA kini murni dari env (`FLIP_API_KEY`, `FORWARD_SECRET`, `EASYWA_EMAIL`, `EASYWA_SECRET_KEY`, `EASYWA_GROUP_ID`, atau `DISABLE_NOTIFICATIONS=true`).
 - **Integrasi Eksternal:** Flip API (`https://bigflip.id/api/v3`) melalui static-IP proxy [forward/index.ts](file:///Users/gelen/Dev/www/ezmeterai/forward/index.ts) (`https://flip.ezmeterai.id/forward` / `VPC_FORWARD:5500`) dan EasyWA (`https://api.easywa.id/v2/send-group-async`).
 - **Cron:** Cloudflare Scheduled Trigger `0 18 * * *` (UTC) = `01:00 WIB`, menjalankan `runRollingSync` lalu `runDailyReconciliation(H-1, { notify: true })`.
 - **Limitasi As-Is:**
