@@ -200,7 +200,7 @@ const pgFlipSelectCols = `id, link_id, reference_id, bill_link, bill_title,
   sender_name, sender_bank, sender_bank_type, virtual_account_number,
   amount, status, settlement_status, created_at, completed_at,
   settlement_date, disbursement_id, settlement_amount, settlement_fee,
-  settlement_type, qris_issuer, transaction_reference_number,
+  transaction_reference_number,
   payment_url, raw_payload, first_seen_at, last_synced_at, late_alerted_at`
 
 // GetFlipSuccessfulForDate returns SUCCESSFUL Flip transactions completed on targetDate (WIB).

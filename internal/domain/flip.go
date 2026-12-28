@@ -144,8 +144,6 @@ type PgFlipPayment struct {
 	DisbursementID             *string `db:"disbursement_id" json:"disbursement_id"`
 	SettlementAmount           *int64  `db:"settlement_amount" json:"settlement_amount"`
 	SettlementFee              *int64  `db:"settlement_fee" json:"settlement_fee"`
-	SettlementType             *string `db:"settlement_type" json:"settlement_type"`
-	QrisIssuer                 *string `db:"qris_issuer" json:"qris_issuer"`
 	TransactionReferenceNumber *string `db:"transaction_reference_number" json:"transaction_reference_number"`
 	PaymentURL                 *string `db:"payment_url" json:"payment_url"`
 	RawPayload                 string  `db:"raw_payload" json:"raw_payload"`

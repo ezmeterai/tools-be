@@ -16,6 +16,7 @@ services:
     volumes:
       - mysql_data:/var/lib/mysql
       - ./migrations/000001_init_flip_recon.up.sql:/docker-entrypoint-initdb.d/01_init_flip_recon.sql:ro
+      - ./migrations/000002_drop_unused_schema.up.sql:/docker-entrypoint-initdb.d/02_drop_unused_schema.sql:ro
     networks:
       - mcp_network
     healthcheck:
