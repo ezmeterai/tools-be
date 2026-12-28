@@ -7,9 +7,11 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/ezmeterai/mcp-go/internal/domain"
+	mysql "github.com/go-sql-driver/mysql"
 	"github.com/jmoiron/sqlx"
 )
 
@@ -137,6 +139,33 @@ func TestUpsertFlipPayments_SQLGuardsExactClause(t *testing.T) {
 	_ = mock
 }
 
+func TestUpsertFlipPayments_DisbursementIDGuardClause(t *testing.T) {
+	db, mock := newMockReconDB(t)
+	repo := NewFlipPaymentRepository(db)
+	repo.now = func() string { return "2026-12-16 12:00:00" }
+
+	guardRegex := regexp.QuoteMeta(`disbursement_id = IF(
+    pg_flip_payments.disbursement_id LIKE 'TU%' AND (new.disbursement_id IS NULL OR new.disbursement_id NOT LIKE 'TU%'),
+    pg_flip_payments.disbursement_id,
+    COALESCE(new.disbursement_id, pg_flip_payments.disbursement_id)
+  )`)
+	mock.ExpectExec(guardRegex).WillReturnResult(sqlmock.NewResult(1, 1))
+
+	_, err := repo.UpsertFlipPayments(context.Background(), []domain.FlipPaymentItem{{
+		ID:        domain.FlexString("PGPWF1"),
+		LinkID:    domain.FlexString("12345"),
+		Amount:    domain.FlexInt64(10000),
+		Status:    "SUCCESSFUL",
+		CreatedAt: "2026-12-16 09:00:00",
+	}})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("disbursement_id guard SQL mismatch: %v", err)
+	}
+}
+
 func TestSaveReconciliationResult_TransactionAndLastInsertID(t *testing.T) {
 	db, mock := newMockReconDB(t)
 	repo := NewReconciliationRepository(db)
@@ -184,14 +213,17 @@ func TestResolveReconciliationItemsByInvoice_UsesConcatAndUpdatesRun(t *testing.
 	repo := NewReconciliationRepository(db)
 	repo.now = func() string { return "2026-12-16 12:30:00" }
 
-	mock.ExpectBegin()
 	rows := sqlmock.NewRows([]string{"id", "run_id", "target_date"}).
 		AddRow(int64(101), int64(7), "2026-12-14").
 		AddRow(int64(102), int64(8), "2026-12-15")
-	mock.ExpectQuery(`SELECT id, run_id, DATE_FORMAT\(target_date, '%Y-%m-%d'\) AS target_date`).
+	mock.ExpectQuery(`SELECT id, run_id, DATE_FORMAT\(target_date, '%Y-%m-%d'\) AS target_date FROM reconciliation_items WHERE resolved = 0 AND reference_id = \?$`).
 		WithArgs("INV900").
 		WillReturnRows(rows)
 
+	mock.ExpectBegin()
+	mock.ExpectQuery(`SELECT id FROM reconciliation_runs WHERE id IN \(\?, \?\) ORDER BY id ASC FOR UPDATE`).
+		WithArgs(int64(7), int64(8)).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(7)).AddRow(int64(8)))
 	mock.ExpectExec(`UPDATE reconciliation_items.*CONCAT\(action_note, ' \| ', \?\)`).
 		WillReturnResult(sqlmock.NewResult(0, 2))
 	mock.ExpectExec(`UPDATE reconciliation_runs`).
@@ -240,20 +272,70 @@ func TestSearchFlipPaymentsByIdentifier_UsesDerivedTableAlias(t *testing.T) {
 	}
 }
 
-func TestResolveReconciliationItemsByInvoice_UsesForUpdateAndCapsMatchedDelta(t *testing.T) {
+func TestResolveReconciliationItemsByInvoice_LocksRunsFirstAndCapsMatchedDelta(t *testing.T) {
+	t.Run("uses indexed UNION lookup without FOR UPDATE and locks runs ascending before items", func(t *testing.T) {
+		db, mock := newMockReconDB(t)
+		mock.MatchExpectationsInOrder(true)
+		repo := NewReconciliationRepository(db)
+		repo.now = func() string { return "2026-12-16 12:30:00" }
+
+		pgID := "PG999"
+		orderID := int64(77)
+		unionRegex := `^SELECT id, run_id, DATE_FORMAT\(target_date, '%Y-%m-%d'\) AS target_date FROM reconciliation_items WHERE resolved = 0 AND reference_id = \?\s+UNION\s+SELECT id, run_id, DATE_FORMAT\(target_date, '%Y-%m-%d'\) AS target_date FROM reconciliation_items WHERE resolved = 0 AND pg_id = \?\s+UNION\s+SELECT id, run_id, DATE_FORMAT\(target_date, '%Y-%m-%d'\) AS target_date FROM reconciliation_items WHERE resolved = 0 AND order_id = \?$`
+		mock.ExpectQuery(unionRegex).
+			WithArgs("INV903", pgID, orderID).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "run_id", "target_date"}).
+				AddRow(int64(502), int64(12), "2026-12-15").
+				AddRow(int64(501), int64(5), "2026-12-14"))
+
+		mock.ExpectBegin()
+		mock.ExpectQuery(`SELECT id FROM reconciliation_runs WHERE id IN \(\?, \?\) ORDER BY id ASC FOR UPDATE`).
+			WithArgs(int64(5), int64(12)).
+			WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(5)).AddRow(int64(12)))
+		mock.ExpectExec(`UPDATE reconciliation_items`).
+			WithArgs(sqlmock.AnyArg(), sqlmock.AnyArg(), int64(501), int64(502)).
+			WillReturnResult(sqlmock.NewResult(0, 2))
+		mock.ExpectExec(`UPDATE reconciliation_runs`).
+			WithArgs(1, int64(5), int64(5), int64(5), int64(5), "2026-12-16 12:30:00", int64(5)).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectExec(`UPDATE reconciliation_runs`).
+			WithArgs(1, int64(12), int64(12), int64(12), int64(12), "2026-12-16 12:30:00", int64(12)).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectCommit()
+
+		res, err := repo.ResolveReconciliationItemsByInvoice(context.Background(), ResolveByInvoiceParams{
+			InvoiceID:        "INV903",
+			PGID:             &pgID,
+			OrderID:          &orderID,
+			IncrementMatched: true,
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if res.ResolvedCount != 2 || strings.Join(res.AffectedDates, ",") != "2026-12-14,2026-12-15" {
+			t.Fatalf("unexpected resolve result: %+v", res)
+		}
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Fatalf("unmet expectations: %v", err)
+		}
+	})
+
 	t.Run("caps matched delta to 1 per run across multiple items", func(t *testing.T) {
 		db, mock := newMockReconDB(t)
 		repo := NewReconciliationRepository(db)
 		repo.now = func() string { return "2026-12-16 12:30:00" }
 
-		mock.ExpectBegin()
 		rows := sqlmock.NewRows([]string{"id", "run_id", "target_date"}).
 			AddRow(int64(201), int64(9), "2026-12-15").
 			AddRow(int64(202), int64(9), "2026-12-15")
-		mock.ExpectQuery(`SELECT id, run_id, DATE_FORMAT\(target_date, '%Y-%m-%d'\) AS target_date.*FOR UPDATE`).
+		mock.ExpectQuery(`SELECT id, run_id, DATE_FORMAT\(target_date, '%Y-%m-%d'\) AS target_date FROM reconciliation_items WHERE resolved = 0 AND reference_id = \?$`).
 			WithArgs("INV901").
 			WillReturnRows(rows)
 
+		mock.ExpectBegin()
+		mock.ExpectQuery(`SELECT id FROM reconciliation_runs WHERE id IN \(\?\) ORDER BY id ASC FOR UPDATE`).
+			WithArgs(int64(9)).
+			WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(9)))
 		mock.ExpectExec(`UPDATE reconciliation_items`).
 			WillReturnResult(sqlmock.NewResult(0, 2))
 		mock.ExpectExec(`UPDATE reconciliation_runs`).
@@ -282,12 +364,16 @@ func TestResolveReconciliationItemsByInvoice_UsesForUpdateAndCapsMatchedDelta(t 
 		repo := NewReconciliationRepository(db)
 		repo.now = func() string { return "2026-12-16 12:30:00" }
 
-		mock.ExpectBegin()
 		rows := sqlmock.NewRows([]string{"id", "run_id", "target_date"}).
 			AddRow(int64(301), int64(10), "2026-12-15")
-		mock.ExpectQuery(`SELECT id, run_id, DATE_FORMAT\(target_date, '%Y-%m-%d'\) AS target_date.*FOR UPDATE`).
+		mock.ExpectQuery(`SELECT id, run_id, DATE_FORMAT\(target_date, '%Y-%m-%d'\) AS target_date FROM reconciliation_items WHERE resolved = 0 AND reference_id = \?$`).
 			WithArgs("INV902").
 			WillReturnRows(rows)
+
+		mock.ExpectBegin()
+		mock.ExpectQuery(`SELECT id FROM reconciliation_runs WHERE id IN \(\?\) ORDER BY id ASC FOR UPDATE`).
+			WithArgs(int64(10)).
+			WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(10)))
 		mock.ExpectExec(`UPDATE reconciliation_items`).
 			WillReturnResult(sqlmock.NewResult(0, 0))
 		mock.ExpectCommit()
@@ -306,6 +392,184 @@ func TestResolveReconciliationItemsByInvoice_UsesForUpdateAndCapsMatchedDelta(t 
 			t.Fatalf("unmet expectations: %v", err)
 		}
 	})
+
+	t.Run("does not begin transaction when no open items match", func(t *testing.T) {
+		db, mock := newMockReconDB(t)
+		repo := NewReconciliationRepository(db)
+
+		mock.ExpectQuery(`SELECT id, run_id, DATE_FORMAT\(target_date, '%Y-%m-%d'\) AS target_date FROM reconciliation_items WHERE resolved = 0 AND reference_id = \?$`).
+			WithArgs("INV-NONE").
+			WillReturnRows(sqlmock.NewRows([]string{"id", "run_id", "target_date"}))
+
+		res, err := repo.ResolveReconciliationItemsByInvoice(context.Background(), ResolveByInvoiceParams{
+			InvoiceID: "INV-NONE",
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if res.ResolvedCount != 0 || len(res.AffectedDates) != 0 {
+			t.Fatalf("expected zero resolved result, got %+v", res)
+		}
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Fatalf("unmet expectations: %v", err)
+		}
+	})
+}
+
+func TestReconciliationRepo_RetryOnMySQLDeadlockAndLockWaitTimeout(t *testing.T) {
+	t.Run("ResolveReconciliationItemsByInvoice retries on deadlock 1213", func(t *testing.T) {
+		db, mock := newMockReconDB(t)
+		repo := NewReconciliationRepository(db)
+		repo.now = func() string { return "2026-12-16 12:30:00" }
+		repo.retryBackoff = time.Millisecond
+
+		// Attempt 1: deadlock on updating reconciliation_items
+		mock.ExpectQuery(`SELECT id, run_id, DATE_FORMAT`).
+			WithArgs("INV-DL").
+			WillReturnRows(sqlmock.NewRows([]string{"id", "run_id", "target_date"}).
+				AddRow(int64(1), int64(5), "2026-12-15"))
+		mock.ExpectBegin()
+		mock.ExpectQuery(`SELECT id FROM reconciliation_runs WHERE id IN \(\?\) ORDER BY id ASC FOR UPDATE`).
+			WithArgs(int64(5)).
+			WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(5)))
+		mock.ExpectExec(`UPDATE reconciliation_items`).
+			WillReturnError(&mysql.MySQLError{Number: mysqlErrDeadlock, Message: "Deadlock found"})
+		mock.ExpectRollback()
+
+		// Attempt 2: succeeds
+		mock.ExpectQuery(`SELECT id, run_id, DATE_FORMAT`).
+			WithArgs("INV-DL").
+			WillReturnRows(sqlmock.NewRows([]string{"id", "run_id", "target_date"}).
+				AddRow(int64(1), int64(5), "2026-12-15"))
+		mock.ExpectBegin()
+		mock.ExpectQuery(`SELECT id FROM reconciliation_runs WHERE id IN \(\?\) ORDER BY id ASC FOR UPDATE`).
+			WithArgs(int64(5)).
+			WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(5)))
+		mock.ExpectExec(`UPDATE reconciliation_items`).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectExec(`UPDATE reconciliation_runs`).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectCommit()
+
+		res, err := repo.ResolveReconciliationItemsByInvoice(context.Background(), ResolveByInvoiceParams{
+			InvoiceID:        "INV-DL",
+			IncrementMatched: true,
+		})
+		if err != nil {
+			t.Fatalf("expected retry to succeed, got %v", err)
+		}
+		if res.ResolvedCount != 1 {
+			t.Fatalf("expected resolved_count=1, got %d", res.ResolvedCount)
+		}
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Fatalf("unmet expectations: %v", err)
+		}
+	})
+
+	t.Run("SaveReconciliationResult retries on lock wait timeout 1205", func(t *testing.T) {
+		db, mock := newMockReconDB(t)
+		repo := NewReconciliationRepository(db)
+		repo.now = func() string { return "2026-12-16 01:05:00" }
+		repo.retryBackoff = time.Millisecond
+
+		// Attempt 1: 1205 lock wait timeout
+		mock.ExpectBegin()
+		mock.ExpectExec(`INSERT INTO reconciliation_runs`).
+			WillReturnError(&mysql.MySQLError{Number: mysqlErrLockWaitTimeout, Message: "Lock wait timeout"})
+		mock.ExpectRollback()
+
+		// Attempt 2: succeeds
+		mock.ExpectBegin()
+		mock.ExpectExec(`INSERT INTO reconciliation_runs`).
+			WillReturnResult(sqlmock.NewResult(42, 1))
+		mock.ExpectExec(`DELETE FROM reconciliation_items WHERE run_id = \?`).
+			WithArgs(int64(42)).
+			WillReturnResult(sqlmock.NewResult(0, 0))
+		mock.ExpectCommit()
+
+		runID, err := repo.SaveReconciliationResult(context.Background(), domain.ReconciliationSummaryInput{
+			TargetDate:  "2026-12-15",
+			Status:      domain.RunStatusMatched,
+			SummaryJSON: map[string]any{"targetDate": "2026-12-15"},
+		}, nil)
+		if err != nil {
+			t.Fatalf("expected retry to succeed, got %v", err)
+		}
+		if runID != 42 {
+			t.Fatalf("expected runID=42, got %d", runID)
+		}
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Fatalf("unmet expectations: %v", err)
+		}
+	})
+
+	t.Run("non-retryable mysql error fails without retry", func(t *testing.T) {
+		db, mock := newMockReconDB(t)
+		repo := NewReconciliationRepository(db)
+		repo.retryBackoff = time.Millisecond
+
+		mock.ExpectBegin()
+		mock.ExpectExec(`INSERT INTO reconciliation_runs`).
+			WillReturnError(&mysql.MySQLError{Number: 1062, Message: "Duplicate entry"})
+		mock.ExpectRollback()
+
+		_, err := repo.SaveReconciliationResult(context.Background(), domain.ReconciliationSummaryInput{
+			TargetDate:  "2026-12-15",
+			Status:      domain.RunStatusMatched,
+			SummaryJSON: map[string]any{"targetDate": "2026-12-15"},
+		}, nil)
+		if err == nil {
+			t.Fatal("expected error")
+		}
+		var mysqlErr *mysql.MySQLError
+		if !errors.As(err, &mysqlErr) || mysqlErr.Number != 1062 {
+			t.Fatalf("expected mysql error 1062, got %v", err)
+		}
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Fatalf("unmet expectations: %v", err)
+		}
+	})
+
+	t.Run("exhausts max 3 attempts on repeated deadlock 1213", func(t *testing.T) {
+		db, mock := newMockReconDB(t)
+		repo := NewReconciliationRepository(db)
+		repo.retryBackoff = time.Millisecond
+
+		for i := 0; i < lockRetryMaxAttempts; i++ {
+			mock.ExpectBegin()
+			mock.ExpectExec(`INSERT INTO reconciliation_runs`).
+				WillReturnError(&mysql.MySQLError{Number: mysqlErrDeadlock, Message: "Deadlock found"})
+			mock.ExpectRollback()
+		}
+
+		_, err := repo.SaveReconciliationResult(context.Background(), domain.ReconciliationSummaryInput{
+			TargetDate:  "2026-12-15",
+			Status:      domain.RunStatusMatched,
+			SummaryJSON: map[string]any{"targetDate": "2026-12-15"},
+		}, nil)
+		if err == nil {
+			t.Fatal("expected deadlock error after exhausting retries")
+		}
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Fatalf("unmet expectations: %v", err)
+		}
+	})
+}
+
+func TestUpdateReconciliationNotifiedAt(t *testing.T) {
+	db, mock := newMockReconDB(t)
+	repo := NewReconciliationRepository(db)
+
+	mock.ExpectExec(`UPDATE reconciliation_runs SET notified_at = \? WHERE id = \?`).
+		WithArgs("2026-12-16 01:05:00", int64(42)).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+
+	if err := repo.UpdateReconciliationNotifiedAt(context.Background(), 42, "2026-12-16T01:05:00+07:00"); err != nil {
+		t.Fatalf("UpdateReconciliationNotifiedAt error: %v", err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("unmet expectations: %v", err)
+	}
 }
 
 func TestSearchFlipPaymentsByIdentifiers_IncludesNumericIDsInIDLookup(t *testing.T) {

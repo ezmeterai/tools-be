@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 
 	"github.com/ezmeterai/mcp-go/internal/domain"
@@ -495,9 +496,25 @@ func (s *ReconcileService) RunDailyReconciliation(
 		"status":              string(status),
 	}
 
+	runID, err := s.reconRepo.SaveReconciliationResult(ctx, domain.ReconciliationSummaryInput{
+		TargetDate:          targetDate,
+		PGSuccessCount:      len(pgRows),
+		PGSuccessAmount:     pgSuccessAmount,
+		SysPaidCount:        len(sysPaidOnDate),
+		SysPaidAmount:       sysPaidAmount,
+		MatchedCount:        matchedCount,
+		PGOnlyCount:         pgOnlyCount,
+		SysOnlyCount:        sysOnlyCount,
+		AmountMismatchCount: amountMismatchCount,
+		Status:              status,
+		SummaryJSON:         summaryJSON,
+	}, discrepancies)
+	if err != nil {
+		return domain.DailyReconciliationResult{}, err
+	}
+
 	notified := false
-	var notifiedAt *string
-	// Notify EasyWA only on mismatch
+	// Notify EasyWA only on mismatch, and only after SaveReconciliationResult commits.
 	if notify && status == domain.RunStatusMismatch && s.notifier != nil {
 		waMessage := buildDailyReconWAMessage(
 			targetDate,
@@ -516,26 +533,10 @@ func (s *ReconcileService) RunDailyReconciliation(
 		notified = sent
 		if sent {
 			nowStr := clock.FormatISOWIB(s.clk.Now())
-			notifiedAt = &nowStr
+			if uErr := s.reconRepo.UpdateReconciliationNotifiedAt(ctx, runID, nowStr); uErr != nil {
+				slog.Warn("failed to update reconciliation notified_at", "run_id", runID, "err", uErr)
+			}
 		}
-	}
-
-	runID, err := s.reconRepo.SaveReconciliationResult(ctx, domain.ReconciliationSummaryInput{
-		TargetDate:          targetDate,
-		PGSuccessCount:      len(pgRows),
-		PGSuccessAmount:     pgSuccessAmount,
-		SysPaidCount:        len(sysPaidOnDate),
-		SysPaidAmount:       sysPaidAmount,
-		MatchedCount:        matchedCount,
-		PGOnlyCount:         pgOnlyCount,
-		SysOnlyCount:        sysOnlyCount,
-		AmountMismatchCount: amountMismatchCount,
-		Status:              status,
-		SummaryJSON:         summaryJSON,
-		NotifiedAt:          notifiedAt,
-	}, discrepancies)
-	if err != nil {
-		return domain.DailyReconciliationResult{}, err
 	}
 
 	return domain.DailyReconciliationResult{

@@ -20,17 +20,17 @@ func (f fixedClock) Now() time.Time {
 }
 
 type mockFlipPaymentRepo struct {
-	mu                     sync.Mutex
-	upsertedBatches        [][]domain.FlipPaymentItem
-	successfulForDate      []domain.PgFlipPayment
-	byKeysResult           []domain.PgFlipPayment
-	byKeysFn               func(referenceIDs, linkIDs []string) ([]domain.PgFlipPayment, error)
-	unsettledBreakdown     domain.UnsettledBreakdown
-	lastLateCutoffDate     string
-	lastMinPaidDate        *string
-	lastSampleLimit        int
-	dailySettlementTotals  domain.DailySettlementTotals
-	searchIdentifiersFn    func(queries []string) ([]domain.PgFlipPayment, error)
+	mu                    sync.Mutex
+	upsertedBatches       [][]domain.FlipPaymentItem
+	successfulForDate     []domain.PgFlipPayment
+	byKeysResult          []domain.PgFlipPayment
+	byKeysFn              func(referenceIDs, linkIDs []string) ([]domain.PgFlipPayment, error)
+	unsettledBreakdown    domain.UnsettledBreakdown
+	lastLateCutoffDate    string
+	lastMinPaidDate       *string
+	lastSampleLimit       int
+	dailySettlementTotals domain.DailySettlementTotals
+	searchIdentifiersFn   func(queries []string) ([]domain.PgFlipPayment, error)
 }
 
 func (m *mockFlipPaymentRepo) UpsertFlipPayments(_ context.Context, items []domain.FlipPaymentItem) (int, error) {
@@ -79,19 +79,47 @@ func (m *mockFlipPaymentRepo) SearchFlipPaymentsByIdentifiers(_ context.Context,
 }
 
 type mockReconciliationRepo struct {
-	mu               sync.Mutex
-	savedSummary     domain.ReconciliationSummaryInput
-	savedItems       []domain.ReconciliationItemInput
-	resolvedCalls    []recon.ResolveByInvoiceParams
-	updatedOpenCalls []recon.UpdateOpenItemsParams
+	mu                sync.Mutex
+	savedSummary      domain.ReconciliationSummaryInput
+	savedItems        []domain.ReconciliationItemInput
+	saveErr           error
+	onSave            func()
+	notifiedRunID     int64
+	notifiedAt        *string
+	updateNotifiedErr error
+	onUpdateNotified  func()
+	resolvedCalls     []recon.ResolveByInvoiceParams
+	updatedOpenCalls  []recon.UpdateOpenItemsParams
 }
 
 func (m *mockReconciliationRepo) SaveReconciliationResult(_ context.Context, summary domain.ReconciliationSummaryInput, items []domain.ReconciliationItemInput) (int64, error) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	onSave := m.onSave
+	saveErr := m.saveErr
 	m.savedSummary = summary
 	m.savedItems = items
+	m.mu.Unlock()
+	if onSave != nil {
+		onSave()
+	}
+	if saveErr != nil {
+		return 0, saveErr
+	}
 	return 101, nil
+}
+
+func (m *mockReconciliationRepo) UpdateReconciliationNotifiedAt(_ context.Context, runID int64, notifiedAt string) error {
+	m.mu.Lock()
+	onUpdate := m.onUpdateNotified
+	updateErr := m.updateNotifiedErr
+	m.notifiedRunID = runID
+	val := notifiedAt
+	m.notifiedAt = &val
+	m.mu.Unlock()
+	if onUpdate != nil {
+		onUpdate()
+	}
+	return updateErr
 }
 
 func (m *mockReconciliationRepo) ResolveReconciliationItemsByInvoice(_ context.Context, params recon.ResolveByInvoiceParams) (domain.ResolveResult, error) {
@@ -169,22 +197,29 @@ func (m *mockFlipClient) FetchSingleLinkPayments(_ context.Context, linkID strin
 type mockNotifier struct {
 	messages []string
 	returnOK bool
+	onSend   func()
 }
 
 func (m *mockNotifier) SendGroupMessage(_ context.Context, msg string) (bool, error) {
+	if m.onSend != nil {
+		m.onSend()
+	}
 	m.messages = append(m.messages, msg)
 	return m.returnOK, nil
 }
 
 type mockSyncRunRepo struct {
-	mu              sync.Mutex
-	nextID          int64
-	partialRun      *domain.PartialSyncRun
-	markedRunningID int64
-	finishedStatus  string
-	finishedPages   int
-	finishedRows    int
-	finishedErrMsg  *string
+	mu                     sync.Mutex
+	nextID                 int64
+	partialRun             *domain.PartialSyncRun
+	markedRunningID        int64
+	finishedStatus         string
+	finishedPages          int
+	finishedRows           int
+	finishedErrMsg         *string
+	finishedCtxHasDeadline bool
+	finishedCtxDeadline    time.Time
+	finishedCtxErr         error
 }
 
 func (m *mockSyncRunRepo) CreateSyncRun(_ context.Context, _ string, _, _ *string) (int64, error) {
@@ -209,13 +244,15 @@ func (m *mockSyncRunRepo) MarkSyncRunRunning(_ context.Context, id int64) error 
 	return nil
 }
 
-func (m *mockSyncRunRepo) FinishSyncRun(_ context.Context, _ int64, status string, pages, rows int, _ map[string]any, errMsg *string) error {
+func (m *mockSyncRunRepo) FinishSyncRun(ctx context.Context, _ int64, status string, pages, rows int, _ map[string]any, errMsg *string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.finishedStatus = status
 	m.finishedPages = pages
 	m.finishedRows = rows
 	m.finishedErrMsg = errMsg
+	m.finishedCtxDeadline, m.finishedCtxHasDeadline = ctx.Deadline()
+	m.finishedCtxErr = ctx.Err()
 	return nil
 }
 

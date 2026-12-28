@@ -1,10 +1,12 @@
 package scheduler
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
 	"log/slog"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -248,6 +250,95 @@ func TestDailyScheduler_StartAndStop(t *testing.T) {
 	case <-triggered:
 	case <-time.After(2 * time.Second):
 		t.Fatal("scheduler did not trigger within 2s")
+	}
+
+	stopCtx, stopCancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer stopCancel()
+	if err := sched.Stop(stopCtx); err != nil {
+		t.Fatalf("Stop failed: %v", err)
+	}
+}
+
+func TestDailyScheduler_RunOnce_RecoversPanicAndReleasesGuard(t *testing.T) {
+	var buf bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&buf, nil))
+	var syncCalls atomic.Int32
+
+	syncer := stubSyncer{fn: func(_ context.Context, _ domain.SyncOptions) (domain.SyncResult, error) {
+		if syncCalls.Add(1) == 1 {
+			panic("boom sync")
+		}
+		return domain.SyncResult{Done: true}, nil
+	}}
+	reconciler := stubReconciler{fn: func(_ context.Context, _ string, _ bool) (domain.DailyReconciliationResult, error) {
+		return domain.DailyReconciliationResult{Status: domain.RunStatusMatched}, nil
+	}}
+
+	sched, err := NewDailyScheduler("0 1 * * *", syncer, reconciler, nil, logger)
+	if err != nil {
+		t.Fatalf("NewDailyScheduler: %v", err)
+	}
+
+	err = sched.RunOnce(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "boom sync") {
+		t.Fatalf("expected recovered panic error containing 'boom sync', got %v", err)
+	}
+	logged := buf.String()
+	for _, want := range []string{"daily scheduler panic recovered", "boom sync", "goroutine"} {
+		if !strings.Contains(logged, want) {
+			t.Fatalf("expected log to contain %q, got:\n%s", want, logged)
+		}
+	}
+
+	// Second call must execute (overlap guard was released after panic).
+	if err := sched.RunOnce(context.Background()); err != nil {
+		t.Fatalf("expected second RunOnce to succeed after panic recovery, got %v", err)
+	}
+	if syncCalls.Load() != 2 {
+		t.Fatalf("expected 2 sync calls, got %d", syncCalls.Load())
+	}
+}
+
+func TestDailyScheduler_Start_SurvivesPanicAndContinuesLoop(t *testing.T) {
+	secondDone := make(chan struct{}, 1)
+	var reconCalls atomic.Int32
+
+	clk := &fixedClock{}
+	now := time.Now().In(clock.WIBLoc)
+	nextMin := now.Truncate(time.Minute).Add(time.Minute)
+	clk.Set(nextMin.Add(-15 * time.Millisecond))
+
+	syncer := stubSyncer{fn: func(_ context.Context, _ domain.SyncOptions) (domain.SyncResult, error) {
+		return domain.SyncResult{Done: true}, nil
+	}}
+	reconciler := stubReconciler{fn: func(_ context.Context, _ string, _ bool) (domain.DailyReconciliationResult, error) {
+		call := reconCalls.Add(1)
+		if call == 1 {
+			// Advance clock to just before the next minute so the loop fires a second time quickly.
+			clk.Set(nextMin.Add(time.Minute).Add(-15 * time.Millisecond))
+			panic("boom recon")
+		}
+		clk.Set(nextMin.Add(2 * time.Minute))
+		select {
+		case secondDone <- struct{}{}:
+		default:
+		}
+		return domain.DailyReconciliationResult{Status: domain.RunStatusMatched}, nil
+	}}
+
+	sched, err := NewDailyScheduler("* * * * *", syncer, reconciler, clk, discardLogger())
+	if err != nil {
+		t.Fatalf("NewDailyScheduler: %v", err)
+	}
+
+	rootCtx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	sched.Start(rootCtx)
+
+	select {
+	case <-secondDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("scheduler loop did not survive panic and run a second time within 2s")
 	}
 
 	stopCtx, stopCancel := context.WithTimeout(context.Background(), 2*time.Second)

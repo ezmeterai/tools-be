@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 	_ "time/tzdata"
@@ -27,7 +28,51 @@ import (
 	"github.com/ezmeterai/mcp-go/internal/transport/mcp"
 )
 
+type shutdownableServer interface {
+	Shutdown(ctx context.Context) error
+}
+
+type stoppableScheduler interface {
+	Stop(ctx context.Context) error
+}
+
+func gracefulShutdown(ctx context.Context, srv shutdownableServer, sched stoppableScheduler, logger *slog.Logger) error {
+	var (
+		wg       sync.WaitGroup
+		httpErr  error
+		schedErr error
+	)
+	if srv != nil {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := srv.Shutdown(ctx); err != nil {
+				logger.Error("graceful shutdown failed", "err", err)
+				httpErr = err
+			}
+		}()
+	}
+	if sched != nil {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := sched.Stop(ctx); err != nil {
+				logger.Error("scheduler stop failed", "err", err)
+				schedErr = err
+			}
+		}()
+	}
+	wg.Wait()
+	return errors.Join(httpErr, schedErr)
+}
+
 func main() {
+	if err := run(); err != nil {
+		os.Exit(1)
+	}
+}
+
+func run() error {
 	envPath := flag.String("env", ".env", "path to optional .env file")
 	transportFlag := flag.String("transport", "", "override TRANSPORT_MODE (http or stdio)")
 	portFlag := flag.String("port", "", "override PORT for HTTP transport")
@@ -35,13 +80,13 @@ func main() {
 
 	if err := config.LoadDotEnv(*envPath); err != nil {
 		fmt.Fprintf(os.Stderr, "failed to load %s: %v\n", *envPath, err)
-		os.Exit(1)
+		return err
 	}
 
 	cfg, err := config.Load()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "failed to load config: %v\n", err)
-		os.Exit(1)
+		return err
 	}
 	if v := strings.TrimSpace(*transportFlag); v != "" {
 		cfg.TransportMode = strings.ToLower(v)
@@ -51,7 +96,7 @@ func main() {
 	}
 	if err := cfg.Validate(); err != nil {
 		fmt.Fprintf(os.Stderr, "invalid config: %v\n", err)
-		os.Exit(1)
+		return err
 	}
 
 	logOut := os.Stdout
@@ -67,7 +112,7 @@ func main() {
 	pools, err := mysql.OpenDualPools(rootCtx, cfg)
 	if err != nil {
 		logger.Error("failed to open mysql dual pools", "err", err)
-		os.Exit(1)
+		return err
 	}
 	defer func() {
 		if cErr := pools.Close(); cErr != nil {
@@ -107,10 +152,10 @@ func main() {
 		logger.Info("mcp-go starting in stdio transport mode", "tools", len(registry.ToolNames()))
 		if err := mcp.ServeStdio(rootCtx, os.Stdin, os.Stdout, dispatcher); err != nil && !errors.Is(err, context.Canceled) {
 			logger.Error("stdio transport error", "err", err)
-			os.Exit(1)
+			return err
 		}
 		logger.Info("mcp-go stdio shutdown complete")
-		return
+		return nil
 	}
 
 	var sched *scheduler.DailyScheduler
@@ -119,7 +164,7 @@ func main() {
 		sched, sErr = scheduler.NewDailyScheduler(cfg.CronDailySpec, syncSvc, reconcileSvc, clk, logger)
 		if sErr != nil {
 			logger.Error("invalid cron schedule", "spec", cfg.CronDailySpec, "err", sErr)
-			os.Exit(1)
+			return sErr
 		}
 		sched.Start(rootCtx)
 	} else {
@@ -157,20 +202,15 @@ func main() {
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
+
+	var schedStopper stoppableScheduler
 	if sched != nil {
-		if sErr := sched.Stop(shutdownCtx); sErr != nil {
-			logger.Error("scheduler stop failed", "err", sErr)
-			if fatalErr == nil {
-				fatalErr = sErr
-			}
-		}
+		schedStopper = sched
 	}
-	if sErr := srv.Shutdown(shutdownCtx); sErr != nil {
-		logger.Error("graceful shutdown failed", "err", sErr)
-		os.Exit(1)
-	}
-	if fatalErr != nil {
-		os.Exit(1)
+	shutdownErr := gracefulShutdown(shutdownCtx, srv, schedStopper, logger)
+	if err := errors.Join(fatalErr, shutdownErr); err != nil {
+		return err
 	}
 	logger.Info("mcp-go shutdown complete")
+	return nil
 }

@@ -3,6 +3,8 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -95,8 +97,15 @@ func TestRunDailyReconciliation_Pass1AndPass2AndNotify(t *testing.T) {
 			{OrderID: 3, InvoiceID: "INV3", OrderStatus: "pending", Total: 30000, LinkID: strPtr("10003")},
 		},
 	}
-	reconRepo := &mockReconciliationRepo{}
-	notifier := &mockNotifier{returnOK: true}
+	var events []string
+	reconRepo := &mockReconciliationRepo{
+		onSave:           func() { events = append(events, "save") },
+		onUpdateNotified: func() { events = append(events, "update_notified_at") },
+	}
+	notifier := &mockNotifier{
+		returnOK: true,
+		onSend:   func() { events = append(events, "notify") },
+	}
 	svc := NewReconcileService(pgRepo, reconRepo, sysRepo, nil, notifier, fixedClock{t: wibTime(2026, 12, 16, 1, 0)})
 
 	res, err := svc.RunDailyReconciliation(context.Background(), "", true)
@@ -115,8 +124,38 @@ func TestRunDailyReconciliation_Pass1AndPass2AndNotify(t *testing.T) {
 	if !strings.Contains(notifier.messages[0], "*[FLIP RECONCILIATION 2026-12-15]* — *MISMATCH*") {
 		t.Fatalf("unexpected WA message: %s", notifier.messages[0])
 	}
-	if reconRepo.savedSummary.NotifiedAt == nil {
-		t.Fatalf("expected NotifiedAt to be set on mismatch notification")
+	wantEvents := []string{"save", "notify", "update_notified_at"}
+	if !slices.Equal(events, wantEvents) {
+		t.Fatalf("expected event order %v, got %v", wantEvents, events)
+	}
+	if reconRepo.savedSummary.NotifiedAt != nil {
+		t.Fatalf("expected initial SaveReconciliationResult NotifiedAt to be nil, got %v", *reconRepo.savedSummary.NotifiedAt)
+	}
+	if reconRepo.notifiedRunID != res.RunID || reconRepo.notifiedAt == nil {
+		t.Fatalf("expected notified_at updated for runID=%d, got runID=%d notifiedAt=%v", res.RunID, reconRepo.notifiedRunID, reconRepo.notifiedAt)
+	}
+}
+
+func TestRunDailyReconciliation_SaveFailureSkipsNotification(t *testing.T) {
+	pgRepo := &mockFlipPaymentRepo{
+		successfulForDate: []domain.PgFlipPayment{
+			{ID: "PG1", LinkID: "10001", ReferenceID: strPtr("INV1"), Amount: 10000, Status: "SUCCESSFUL", CreatedAt: "2026-12-15 09:00:00"},
+		},
+	}
+	sysRepo := &mockOrdersRepo{}
+	reconRepo := &mockReconciliationRepo{saveErr: errors.New("mysql down")}
+	notifier := &mockNotifier{returnOK: true}
+	svc := NewReconcileService(pgRepo, reconRepo, sysRepo, nil, notifier, fixedClock{t: wibTime(2026, 12, 16, 1, 0)})
+
+	_, err := svc.RunDailyReconciliation(context.Background(), "2026-12-15", true)
+	if err == nil || !strings.Contains(err.Error(), "mysql down") {
+		t.Fatalf("expected mysql down error, got %v", err)
+	}
+	if len(notifier.messages) != 0 {
+		t.Fatalf("expected 0 WhatsApp messages when save fails, got %d", len(notifier.messages))
+	}
+	if reconRepo.notifiedAt != nil {
+		t.Fatalf("expected notifiedAt to remain nil when save fails, got %v", *reconRepo.notifiedAt)
 	}
 }
 

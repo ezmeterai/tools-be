@@ -148,7 +148,7 @@ ON DUPLICATE KEY UPDATE
   completed_at = new.completed_at,
   settlement_date = COALESCE(new.settlement_date, pg_flip_payments.settlement_date),
   disbursement_id = IF(
-    pg_flip_payments.disbursement_id LIKE 'TU%' AND new.disbursement_id IS NULL,
+    pg_flip_payments.disbursement_id LIKE 'TU%' AND (new.disbursement_id IS NULL OR new.disbursement_id NOT LIKE 'TU%'),
     pg_flip_payments.disbursement_id,
     COALESCE(new.disbursement_id, pg_flip_payments.disbursement_id)
   ),

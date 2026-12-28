@@ -8,10 +8,18 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/ezmeterai/mcp-go/internal/domain"
 	"github.com/ezmeterai/mcp-go/internal/platform/clock"
+	mysql "github.com/go-sql-driver/mysql"
 	"github.com/jmoiron/sqlx"
+)
+
+const (
+	mysqlErrLockWaitTimeout = 1205
+	mysqlErrDeadlock        = 1213
+	lockRetryMaxAttempts    = 3
 )
 
 // ResolveByInvoiceParams configures ResolveReconciliationItemsByInvoice.
@@ -36,6 +44,7 @@ type UpdateOpenItemsParams struct {
 // ReconciliationRepository defines persistence operations for reconciliation_runs and reconciliation_items.
 type ReconciliationRepository interface {
 	SaveReconciliationResult(ctx context.Context, summary domain.ReconciliationSummaryInput, items []domain.ReconciliationItemInput) (int64, error)
+	UpdateReconciliationNotifiedAt(ctx context.Context, runID int64, notifiedAt string) error
 	ResolveReconciliationItemsByInvoice(ctx context.Context, params ResolveByInvoiceParams) (domain.ResolveResult, error)
 	UpdateOpenReconciliationItemsByInvoice(ctx context.Context, params UpdateOpenItemsParams) (int64, error)
 	GetRecentSummaryReport(ctx context.Context, filter domain.ReconciliationReportFilter) (domain.RecentSummaryReport, error)
@@ -44,16 +53,48 @@ type ReconciliationRepository interface {
 
 // MySQLReconciliationRepository implements ReconciliationRepository on MySQL 8.x.
 type MySQLReconciliationRepository struct {
-	db  *sqlx.DB
-	now func() string
+	db           *sqlx.DB
+	now          func() string
+	retryBackoff time.Duration
 }
 
 // NewReconciliationRepository creates a new MySQLReconciliationRepository.
 func NewReconciliationRepository(db *sqlx.DB) *MySQLReconciliationRepository {
 	return &MySQLReconciliationRepository{
-		db:  db,
-		now: clock.NowISOWIB,
+		db:           db,
+		now:          clock.NowISOWIB,
+		retryBackoff: 25 * time.Millisecond,
 	}
+}
+
+func isRetryableMySQLLockError(err error) bool {
+	var mysqlErr *mysql.MySQLError
+	if !errors.As(err, &mysqlErr) {
+		return false
+	}
+	return mysqlErr.Number == mysqlErrDeadlock || mysqlErr.Number == mysqlErrLockWaitTimeout
+}
+
+func (r *MySQLReconciliationRepository) withLockRetry(ctx context.Context, fn func() error) error {
+	backoff := r.retryBackoff
+	if backoff <= 0 {
+		backoff = 25 * time.Millisecond
+	}
+	var err error
+	for attempt := 1; attempt <= lockRetryMaxAttempts; attempt++ {
+		err = fn()
+		if err == nil || !isRetryableMySQLLockError(err) || attempt == lockRetryMaxAttempts {
+			return err
+		}
+		timer := time.NewTimer(backoff * time.Duration(attempt))
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
+	}
+	return err
 }
 
 // SaveReconciliationResult atomically upserts reconciliation_runs and replaces all items for that run_id.
@@ -68,13 +109,15 @@ func (r *MySQLReconciliationRepository) SaveReconciliationResult(
 		return 0, fmt.Errorf("marshal summary_json: %w", err)
 	}
 
-	tx, err := r.db.BeginTxx(ctx, nil)
-	if err != nil {
-		return 0, fmt.Errorf("begin tx save reconciliation: %w", err)
-	}
-	defer func() { _ = tx.Rollback() }()
+	var runID int64
+	err = r.withLockRetry(ctx, func() error {
+		tx, err := r.db.BeginTxx(ctx, nil)
+		if err != nil {
+			return fmt.Errorf("begin tx save reconciliation: %w", err)
+		}
+		defer func() { _ = tx.Rollback() }()
 
-	upsertRunSQL := `INSERT INTO reconciliation_runs (
+		upsertRunSQL := `INSERT INTO reconciliation_runs (
   target_date, pg_success_count, pg_success_amount,
   sys_paid_count, sys_paid_amount, matched_count,
   pg_only_count, sys_only_count, amount_mismatch_count,
@@ -95,112 +138,142 @@ ON DUPLICATE KEY UPDATE
   notified_at = COALESCE(new.notified_at, reconciliation_runs.notified_at),
   updated_at = new.updated_at`
 
-	res, err := tx.ExecContext(ctx, upsertRunSQL,
-		summary.TargetDate,
-		summary.PGSuccessCount,
-		summary.PGSuccessAmount,
-		summary.SysPaidCount,
-		summary.SysPaidAmount,
-		summary.MatchedCount,
-		summary.PGOnlyCount,
-		summary.SysOnlyCount,
-		summary.AmountMismatchCount,
-		string(summary.Status),
-		string(summaryBytes),
-		clock.NormalizeMysqlDateTime(summary.NotifiedAt),
-		now,
-		now,
-	)
-	if err != nil {
-		return 0, fmt.Errorf("upsert reconciliation_runs: %w", err)
-	}
-
-	runID, err := res.LastInsertId()
-	if err != nil || runID <= 0 {
-		if getErr := tx.GetContext(ctx, &runID, `SELECT id FROM reconciliation_runs WHERE target_date = ?`, summary.TargetDate); getErr != nil {
-			return 0, fmt.Errorf("resolve reconciliation run id for %s: %w", summary.TargetDate, getErr)
+		res, err := tx.ExecContext(ctx, upsertRunSQL,
+			summary.TargetDate,
+			summary.PGSuccessCount,
+			summary.PGSuccessAmount,
+			summary.SysPaidCount,
+			summary.SysPaidAmount,
+			summary.MatchedCount,
+			summary.PGOnlyCount,
+			summary.SysOnlyCount,
+			summary.AmountMismatchCount,
+			string(summary.Status),
+			string(summaryBytes),
+			clock.NormalizeMysqlDateTime(summary.NotifiedAt),
+			now,
+			now,
+		)
+		if err != nil {
+			return fmt.Errorf("upsert reconciliation_runs: %w", err)
 		}
-	}
 
-	if _, err := tx.ExecContext(ctx, `DELETE FROM reconciliation_items WHERE run_id = ?`, runID); err != nil {
-		return 0, fmt.Errorf("delete old reconciliation_items: %w", err)
-	}
-
-	const chunkSize = 250
-	for i := 0; i < len(items); i += chunkSize {
-		end := i + chunkSize
-		if end > len(items) {
-			end = len(items)
+		id, err := res.LastInsertId()
+		if err != nil || id <= 0 {
+			if getErr := tx.GetContext(ctx, &id, `SELECT id FROM reconciliation_runs WHERE target_date = ?`, summary.TargetDate); getErr != nil {
+				return fmt.Errorf("resolve reconciliation run id for %s: %w", summary.TargetDate, getErr)
+			}
 		}
-		chunk := items[i:end]
 
-		var sb strings.Builder
-		sb.WriteString(`INSERT INTO reconciliation_items (
+		if _, err := tx.ExecContext(ctx, `DELETE FROM reconciliation_items WHERE run_id = ?`, id); err != nil {
+			return fmt.Errorf("delete old reconciliation_items: %w", err)
+		}
+
+		const chunkSize = 250
+		for i := 0; i < len(items); i += chunkSize {
+			end := i + chunkSize
+			if end > len(items) {
+				end = len(items)
+			}
+			chunk := items[i:end]
+
+			var sb strings.Builder
+			sb.WriteString(`INSERT INTO reconciliation_items (
   run_id, target_date, category, severity, action_note,
   pg_id, link_id, reference_id, order_id, pg_status, sys_status,
   pg_amount, sys_amount, completed_at, paid_at, resolved, created_at
 ) VALUES `)
-		args := make([]any, 0, len(chunk)*17)
-		for idx, it := range chunk {
-			if idx > 0 {
-				sb.WriteString(",")
+			args := make([]any, 0, len(chunk)*17)
+			for idx, it := range chunk {
+				if idx > 0 {
+					sb.WriteString(",")
+				}
+				sb.WriteString("(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+				args = append(args,
+					id,
+					summary.TargetDate,
+					string(it.Category),
+					string(it.Severity),
+					it.ActionNote,
+					it.PGID,
+					it.LinkID,
+					it.ReferenceID,
+					it.OrderID,
+					it.PGStatus,
+					it.SysStatus,
+					it.PGAmount,
+					it.SysAmount,
+					clock.NormalizeMysqlDateTime(it.CompletedAt),
+					clock.NormalizeMysqlDateTime(it.PaidAt),
+					0,
+					now,
+				)
 			}
-			sb.WriteString("(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
-			args = append(args,
-				runID,
-				summary.TargetDate,
-				string(it.Category),
-				string(it.Severity),
-				it.ActionNote,
-				it.PGID,
-				it.LinkID,
-				it.ReferenceID,
-				it.OrderID,
-				it.PGStatus,
-				it.SysStatus,
-				it.PGAmount,
-				it.SysAmount,
-				clock.NormalizeMysqlDateTime(it.CompletedAt),
-				clock.NormalizeMysqlDateTime(it.PaidAt),
-				0,
-				now,
-			)
+			if _, err := tx.ExecContext(ctx, sb.String(), args...); err != nil {
+				return fmt.Errorf("insert reconciliation_items chunk: %w", err)
+			}
 		}
-		if _, err := tx.ExecContext(ctx, sb.String(), args...); err != nil {
-			return 0, fmt.Errorf("insert reconciliation_items chunk: %w", err)
-		}
-	}
 
-	if err := tx.Commit(); err != nil {
-		return 0, fmt.Errorf("commit save reconciliation: %w", err)
+		if err := tx.Commit(); err != nil {
+			return fmt.Errorf("commit save reconciliation: %w", err)
+		}
+		runID = id
+		return nil
+	})
+	if err != nil {
+		return 0, err
 	}
 	return runID, nil
 }
 
+// UpdateReconciliationNotifiedAt records the WhatsApp notification timestamp for a saved reconciliation run.
+func (r *MySQLReconciliationRepository) UpdateReconciliationNotifiedAt(
+	ctx context.Context,
+	runID int64,
+	notifiedAt string,
+) error {
+	norm := clock.NormalizeMysqlDateTime(&notifiedAt)
+	if _, err := r.db.ExecContext(ctx, `UPDATE reconciliation_runs SET notified_at = ? WHERE id = ?`, norm, runID); err != nil {
+		return fmt.Errorf("update reconciliation_runs notified_at for %d: %w", runID, err)
+	}
+	return nil
+}
+
 // ResolveReconciliationItemsByInvoice resolves open items matching invoice/pg_id/order_id and recalculates run counters.
+// Parent reconciliation_runs rows are locked in ascending id order before updating reconciliation_items
+// to match SaveReconciliationResult's lock order and avoid AB-BA deadlocks.
 func (r *MySQLReconciliationRepository) ResolveReconciliationItemsByInvoice(
 	ctx context.Context,
 	params ResolveByInvoiceParams,
 ) (domain.ResolveResult, error) {
-	orConds, bindVals := buildInvoiceMatchConds(params.InvoiceID, params.PGID, params.OrderID)
-
-	tx, err := r.db.BeginTxx(ctx, nil)
+	var result domain.ResolveResult
+	err := r.withLockRetry(ctx, func() error {
+		res, err := r.resolveReconciliationItemsByInvoiceOnce(ctx, params)
+		if err != nil {
+			return err
+		}
+		result = res
+		return nil
+	})
 	if err != nil {
-		return domain.ResolveResult{}, fmt.Errorf("begin tx resolve items: %w", err)
+		return domain.ResolveResult{}, err
 	}
-	defer func() { _ = tx.Rollback() }()
+	return result, nil
+}
+
+func (r *MySQLReconciliationRepository) resolveReconciliationItemsByInvoiceOnce(
+	ctx context.Context,
+	params ResolveByInvoiceParams,
+) (domain.ResolveResult, error) {
+	selectSQL, bindVals := buildOpenItemsUnionQuery(params.InvoiceID, params.PGID, params.OrderID)
 
 	type openRow struct {
 		ID         int64  `db:"id"`
 		RunID      int64  `db:"run_id"`
 		TargetDate string `db:"target_date"`
 	}
-	selectSQL := `SELECT id, run_id, DATE_FORMAT(target_date, '%Y-%m-%d') AS target_date
-FROM reconciliation_items
-WHERE resolved = 0 AND (` + strings.Join(orConds, " OR ") + `) FOR UPDATE`
-
 	var openRows []openRow
-	if err := tx.SelectContext(ctx, &openRows, selectSQL, bindVals...); err != nil {
+	if err := r.db.SelectContext(ctx, &openRows, selectSQL, bindVals...); err != nil {
 		return domain.ResolveResult{}, fmt.Errorf("select open reconciliation_items: %w", err)
 	}
 	if len(openRows) == 0 {
@@ -214,6 +287,7 @@ WHERE resolved = 0 AND (` + strings.Join(orConds, " OR ") + `) FOR UPDATE`
 	}
 	tag := fmt.Sprintf("[RESOLVED via recon by invoice @ %s%s]", now, noteSuffix)
 
+	idSet := make(map[int64]struct{}, len(openRows))
 	ids := make([]int64, 0, len(openRows))
 	type runInfo struct {
 		targetDate string
@@ -223,13 +297,43 @@ WHERE resolved = 0 AND (` + strings.Join(orConds, " OR ") + `) FOR UPDATE`
 	dateSet := make(map[string]struct{})
 
 	for _, row := range openRows {
-		ids = append(ids, row.ID)
+		if _, dup := idSet[row.ID]; !dup {
+			idSet[row.ID] = struct{}{}
+			ids = append(ids, row.ID)
+		}
 		dateSet[row.TargetDate] = struct{}{}
 		if info, ok := runCounts[row.RunID]; ok {
 			info.count++
 		} else {
 			runCounts[row.RunID] = &runInfo{targetDate: row.TargetDate, count: 1}
 		}
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+
+	runIDs := make([]int64, 0, len(runCounts))
+	for runID := range runCounts {
+		runIDs = append(runIDs, runID)
+	}
+	sort.Slice(runIDs, func(i, j int) bool { return runIDs[i] < runIDs[j] })
+
+	tx, err := r.db.BeginTxx(ctx, nil)
+	if err != nil {
+		return domain.ResolveResult{}, fmt.Errorf("begin tx resolve items: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	// Lock parent reconciliation_runs first in ascending id order (runs -> items) to avoid AB-BA deadlocks.
+	lockRunsSQL, lockRunsArgs, err := sqlx.In(
+		`SELECT id FROM reconciliation_runs WHERE id IN (?) ORDER BY id ASC FOR UPDATE`,
+		runIDs,
+	)
+	if err != nil {
+		return domain.ResolveResult{}, err
+	}
+	lockRunsSQL = tx.Rebind(lockRunsSQL)
+	var lockedRunIDs []int64
+	if err := tx.SelectContext(ctx, &lockedRunIDs, lockRunsSQL, lockRunsArgs...); err != nil {
+		return domain.ResolveResult{}, fmt.Errorf("lock reconciliation_runs: %w", err)
 	}
 
 	const chunkSize = 80
@@ -297,12 +401,6 @@ SET matched_count = matched_count + ?,
     END,
     updated_at = ?
 WHERE id = ?`
-
-	runIDs := make([]int64, 0, len(runCounts))
-	for runID := range runCounts {
-		runIDs = append(runIDs, runID)
-	}
-	sort.Slice(runIDs, func(i, j int) bool { return runIDs[i] < runIDs[j] })
 
 	for _, runID := range runIDs {
 		matchedDelta := 0
@@ -534,6 +632,21 @@ LIMIT ?`
 		CriticalItems:         critical,
 		WarningItems:          warning,
 	}, nil
+}
+
+func buildOpenItemsUnionQuery(invoiceID string, pgID *string, orderID *int64) (string, []any) {
+	const baseSelect = `SELECT id, run_id, DATE_FORMAT(target_date, '%Y-%m-%d') AS target_date FROM reconciliation_items WHERE resolved = 0 AND `
+	branches := []string{baseSelect + "reference_id = ?"}
+	bindVals := []any{invoiceID}
+	if pgID != nil && *pgID != "" {
+		branches = append(branches, baseSelect+"pg_id = ?")
+		bindVals = append(bindVals, *pgID)
+	}
+	if orderID != nil {
+		branches = append(branches, baseSelect+"order_id = ?")
+		bindVals = append(bindVals, *orderID)
+	}
+	return strings.Join(branches, "\nUNION\n"), bindVals
 }
 
 func buildInvoiceMatchConds(invoiceID string, pgID *string, orderID *int64) ([]string, []any) {

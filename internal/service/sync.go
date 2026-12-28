@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/ezmeterai/mcp-go/internal/config"
 	"github.com/ezmeterai/mcp-go/internal/domain"
@@ -13,6 +14,8 @@ import (
 	"github.com/ezmeterai/mcp-go/internal/repository/recon"
 	"golang.org/x/sync/errgroup"
 )
+
+const failRunTimeout = 5 * time.Second
 
 // SyncService orchestrates Flip payment synchronization.
 type SyncService struct {
@@ -199,7 +202,9 @@ func (s *SyncService) RunRollingSync(ctx context.Context, opts domain.SyncOption
 	failRun := func(cause error) (domain.SyncResult, error) {
 		_ = waitPendingWrite()
 		msg := cause.Error()
-		_ = s.syncRepo.FinishSyncRun(context.Background(), runID, "failed", pagesFetched, recordsUpserted, map[string]any{
+		failCtx, cancel := context.WithTimeout(context.Background(), failRunTimeout)
+		defer cancel()
+		_ = s.syncRepo.FinishSyncRun(failCtx, runID, "failed", pagesFetched, recordsUpserted, map[string]any{
 			"totalDataReported": totalDataReported,
 			"totalPageReported": totalPageReported,
 			"pageSize":          pageSize,
@@ -262,22 +267,27 @@ func (s *SyncService) RunRollingSync(ctx context.Context, opts domain.SyncOption
 		startFromPage = probePage + 1
 	}
 
-	thisRunEndPage := totalPageReported
 	perRunMaxPages := s.cfg.MaxPagesPerRun
 	if opts.MaxPages != nil && *opts.MaxPages > 0 {
 		perRunMaxPages = *opts.MaxPages
 	}
-	if perRunMaxPages > 0 {
-		capped := runStartPage + perRunMaxPages - 1
-		if capped < thisRunEndPage {
-			thisRunEndPage = capped
-			truncated = !stoppedEarlyByDate && totalPageReported > capped
+	computeRunEndPage := func() (int, bool) {
+		endPage := totalPageReported
+		isTruncated := false
+		if perRunMaxPages > 0 {
+			capped := runStartPage + perRunMaxPages - 1
+			if capped < endPage {
+				endPage = capped
+				isTruncated = !stoppedEarlyByDate && totalPageReported > capped
+			}
 		}
+		return endPage, isTruncated
 	}
+	thisRunEndPage, truncated := computeRunEndPage()
 
 	const concurrency = 10
 	if !stoppedEarlyByDate && startFromPage <= thisRunEndPage {
-		for pStart := startFromPage; pStart <= thisRunEndPage; pStart += concurrency {
+		for pStart := startFromPage; pStart <= thisRunEndPage; {
 			var batchPages []int
 			for p := pStart; p < pStart+concurrency && p <= thisRunEndPage; p++ {
 				batchPages = append(batchPages, p)
@@ -324,16 +334,27 @@ func (s *SyncService) RunRollingSync(ctx context.Context, opts domain.SyncOption
 
 			var combinedRaw []domain.FlipPaymentItem
 			for _, res := range fetchResults {
+				if res.TotalPage > totalPageReported {
+					totalPageReported = res.TotalPage
+				}
+				if res.TotalData > totalDataReported {
+					totalDataReported = res.TotalData
+				}
 				combinedRaw = append(combinedRaw, res.Data...)
 			}
 			combinedRows, reachedOlderRows := filterRowsByStopBeforeDate(combinedRaw, stopBeforeDate)
+			earlyStop := reachedOlderRows || len(combinedRaw) == 0
+			if earlyStop {
+				stoppedEarlyByDate = true
+			}
+			thisRunEndPage, truncated = computeRunEndPage()
 			batchLen := len(batchPages)
 			batchLastPage := batchPages[len(batchPages)-1]
 
 			// Launch background DB upsert for this batch to overlap with next Flip fetch.
 			writeCh := make(chan error, 1)
 			pendingWriteDone = writeCh
-			go func(rows []domain.FlipPaymentItem, bLen, bLast int) {
+			go func(rows []domain.FlipPaymentItem, bLen, bLast, totalData, totalPage int, isTruncated bool) {
 				if len(rows) > 0 {
 					n, err := s.reconFlip.UpsertFlipPayments(ctx, rows)
 					if err != nil {
@@ -345,22 +366,22 @@ func (s *SyncService) RunRollingSync(ctx context.Context, opts domain.SyncOption
 				pagesFetched += bLen
 				lastPage = bLast
 				if err := s.syncRepo.UpdateSyncRunProgress(ctx, runID, pagesFetched, recordsUpserted, map[string]any{
-					"totalDataReported": totalDataReported,
-					"totalPageReported": totalPageReported,
+					"totalDataReported": totalData,
+					"totalPageReported": totalPage,
 					"pageSize":          pageSize,
 					"lastPage":          lastPage,
-					"truncated":         truncated,
+					"truncated":         isTruncated,
 				}); err != nil {
 					writeCh <- err
 					return
 				}
 				writeCh <- nil
-			}(combinedRows, batchLen, batchLastPage)
+			}(combinedRows, batchLen, batchLastPage, totalDataReported, totalPageReported, truncated)
 
-			if reachedOlderRows || len(combinedRaw) == 0 {
-				stoppedEarlyByDate = true
+			if earlyStop {
 				break
 			}
+			pStart += len(batchPages)
 		}
 	}
 

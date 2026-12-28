@@ -27,7 +27,8 @@ type DualPools struct {
 }
 
 // NormalizeDSN parses a MySQL DSN and enforces parseTime=false, utf8mb4 charset,
-// and WIB +07:00 session time_zone so DATETIME/TIMESTAMP strings are read literally without shifting.
+// WIB +07:00 session time_zone so DATETIME/TIMESTAMP strings are read literally without shifting,
+// and a default dial timeout when unset.
 func NormalizeDSN(rawDSN string) (string, error) {
 	cfg, err := mysql.ParseDSN(rawDSN)
 	if err != nil {
@@ -42,6 +43,9 @@ func NormalizeDSN(rawDSN string) (string, error) {
 	}
 	if cfg.Collation == "" {
 		cfg.Collation = "utf8mb4_unicode_ci"
+	}
+	if cfg.Timeout == 0 {
+		cfg.Timeout = 10 * time.Second
 	}
 	return cfg.FormatDSN(), nil
 }

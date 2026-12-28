@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
@@ -252,12 +253,21 @@ func NewDailyScheduler(
 
 // RunOnce executes one full sync loop (until Done=true) and then daily reconciliation with notify=true.
 // Concurrent invocations are skipped while a previous run is active.
-func (s *DailyScheduler) RunOnce(ctx context.Context) error {
+func (s *DailyScheduler) RunOnce(ctx context.Context) (retErr error) {
 	if !s.running.CompareAndSwap(false, true) {
 		s.logger.Warn("daily scheduler run skipped: previous run still active")
 		return nil
 	}
 	defer s.running.Store(false)
+	defer func() {
+		if r := recover(); r != nil {
+			s.logger.Error("daily scheduler panic recovered",
+				"panic", r,
+				"stack", string(debug.Stack()),
+			)
+			retErr = fmt.Errorf("daily scheduler panic: %v", r)
+		}
+	}()
 
 	start := s.clk.Now()
 	s.logger.Info("daily scheduler run started", "spec", s.spec)

@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/ezmeterai/mcp-go/internal/config"
 	"github.com/ezmeterai/mcp-go/internal/domain"
@@ -206,5 +209,218 @@ func TestSyncService_FailureMarksRunFailed(t *testing.T) {
 	}
 	if syncRepo.finishedErrMsg == nil || *syncRepo.finishedErrMsg != "flip timeout" {
 		t.Fatalf("expected error message 'flip timeout', got %v", syncRepo.finishedErrMsg)
+	}
+}
+
+func TestSyncService_ResumeDiscoversNewlyAddedPages(t *testing.T) {
+	pgRepo := &mockFlipPaymentRepo{}
+	detail := `{"lastPage":2,"totalDataReported":40,"totalPageReported":4}`
+	syncRepo := &mockSyncRunRepo{
+		partialRun: &domain.PartialSyncRun{
+			ID:              12,
+			PagesFetched:    2,
+			RecordsUpserted: 20,
+			DetailJSON:      &detail,
+		},
+	}
+
+	var mu sync.Mutex
+	var requestedPages []int
+	flipClient := &mockFlipClient{
+		fetchPageFn: func(params flip.FetchPageParams) (domain.FlipPaymentListResponse, error) {
+			mu.Lock()
+			requestedPages = append(requestedPages, params.Page)
+			mu.Unlock()
+			return domain.FlipPaymentListResponse{
+				TotalData:   60,
+				DataPerPage: 10,
+				TotalPage:   6,
+				Page:        params.Page,
+				Data: []domain.FlipPaymentItem{
+					{
+						ID:        domain.FlexString(fmt.Sprintf("P%d", params.Page)),
+						LinkID:    "100001",
+						Status:    "SUCCESSFUL",
+						Amount:    10000,
+						CreatedAt: "2026-12-15 12:00:00",
+					},
+				},
+			}, nil
+		},
+	}
+
+	svc := NewSyncService(pgRepo, syncRepo, flipClient, config.Config{
+		LookbackDays: 2,
+		FlipPageSize: 10,
+	}, fixedClock{t: wibTime(2026, 12, 16, 12, 0)})
+
+	res, err := svc.RunRollingSync(context.Background(), domain.SyncOptions{})
+	if err != nil {
+		t.Fatalf("RunRollingSync error: %v", err)
+	}
+	slices.Sort(requestedPages)
+	wantPages := []int{3, 4, 5, 6}
+	if !slices.Equal(requestedPages, wantPages) {
+		t.Fatalf("expected requested pages %v, got %v", wantPages, requestedPages)
+	}
+	if res.LastPage != 6 || res.TotalPageReported != 6 || res.TotalDataReported != 60 || !res.Done {
+		t.Fatalf("unexpected sync result: %+v", res)
+	}
+	if syncRepo.finishedStatus != "success" {
+		t.Fatalf("expected status success, got %q", syncRepo.finishedStatus)
+	}
+}
+
+func TestSyncService_ResumeDiscoversNewPagesRespectsMaxPages(t *testing.T) {
+	pgRepo := &mockFlipPaymentRepo{}
+	detail := `{"lastPage":2,"totalDataReported":40,"totalPageReported":4}`
+	syncRepo := &mockSyncRunRepo{
+		partialRun: &domain.PartialSyncRun{
+			ID:              13,
+			PagesFetched:    2,
+			RecordsUpserted: 20,
+			DetailJSON:      &detail,
+		},
+	}
+
+	var mu sync.Mutex
+	var requestedPages []int
+	flipClient := &mockFlipClient{
+		fetchPageFn: func(params flip.FetchPageParams) (domain.FlipPaymentListResponse, error) {
+			mu.Lock()
+			requestedPages = append(requestedPages, params.Page)
+			mu.Unlock()
+			return domain.FlipPaymentListResponse{
+				TotalData:   60,
+				DataPerPage: 10,
+				TotalPage:   6,
+				Page:        params.Page,
+				Data: []domain.FlipPaymentItem{
+					{
+						ID:        domain.FlexString(fmt.Sprintf("P%d", params.Page)),
+						LinkID:    "100001",
+						Status:    "SUCCESSFUL",
+						Amount:    10000,
+						CreatedAt: "2026-12-15 12:00:00",
+					},
+				},
+			}, nil
+		},
+	}
+
+	svc := NewSyncService(pgRepo, syncRepo, flipClient, config.Config{
+		LookbackDays: 2,
+		FlipPageSize: 10,
+	}, fixedClock{t: wibTime(2026, 12, 16, 12, 0)})
+
+	maxPages := 2
+	res, err := svc.RunRollingSync(context.Background(), domain.SyncOptions{
+		MaxPages: &maxPages,
+	})
+	if err != nil {
+		t.Fatalf("RunRollingSync error: %v", err)
+	}
+	slices.Sort(requestedPages)
+	wantPages := []int{3, 4}
+	if !slices.Equal(requestedPages, wantPages) {
+		t.Fatalf("expected requested pages %v, got %v", wantPages, requestedPages)
+	}
+	if res.LastPage != 4 || res.TotalPageReported != 6 || !res.Truncated || res.Done {
+		t.Fatalf("unexpected partial sync result: %+v", res)
+	}
+	if syncRepo.finishedStatus != "partial" {
+		t.Fatalf("expected status partial, got %q", syncRepo.finishedStatus)
+	}
+}
+
+func TestSyncService_LongRunDiscoversNewPagesMidSync(t *testing.T) {
+	pgRepo := &mockFlipPaymentRepo{}
+	syncRepo := &mockSyncRunRepo{}
+
+	var mu sync.Mutex
+	var requestedPages []int
+	flipClient := &mockFlipClient{
+		fetchPageFn: func(params flip.FetchPageParams) (domain.FlipPaymentListResponse, error) {
+			mu.Lock()
+			requestedPages = append(requestedPages, params.Page)
+			mu.Unlock()
+			totalPage := 2
+			totalData := 20
+			if params.Page >= 2 {
+				totalPage = 4
+				totalData = 40
+			}
+			return domain.FlipPaymentListResponse{
+				TotalData:   totalData,
+				DataPerPage: 10,
+				TotalPage:   totalPage,
+				Page:        params.Page,
+				Data: []domain.FlipPaymentItem{
+					{
+						ID:        domain.FlexString(fmt.Sprintf("P%d", params.Page)),
+						LinkID:    "100001",
+						Status:    "SUCCESSFUL",
+						Amount:    10000,
+						CreatedAt: "2026-12-02 12:00:00",
+					},
+				},
+			}, nil
+		},
+	}
+
+	svc := NewSyncService(pgRepo, syncRepo, flipClient, config.Config{
+		LookbackDays: 2,
+		FlipPageSize: 10,
+	}, fixedClock{t: wibTime(2026, 12, 16, 12, 0)})
+
+	startDate := "2026-12-01"
+	endDate := "2026-12-05"
+	res, err := svc.RunRollingSync(context.Background(), domain.SyncOptions{
+		StartDate: &startDate,
+		EndDate:   &endDate,
+	})
+	if err != nil {
+		t.Fatalf("RunRollingSync error: %v", err)
+	}
+	slices.Sort(requestedPages)
+	wantPages := []int{1, 2, 3, 4}
+	if !slices.Equal(requestedPages, wantPages) {
+		t.Fatalf("expected requested pages %v, got %v", wantPages, requestedPages)
+	}
+	if !res.Done || res.LastPage != 4 || res.TotalPageReported != 4 || res.TotalDataReported != 40 {
+		t.Fatalf("unexpected sync result: %+v", res)
+	}
+}
+
+func TestSyncService_FailRunUsesBoundedTimeoutContext(t *testing.T) {
+	pgRepo := &mockFlipPaymentRepo{}
+	syncRepo := &mockSyncRunRepo{}
+	flipClient := &mockFlipClient{
+		fetchPageFn: func(_ flip.FetchPageParams) (domain.FlipPaymentListResponse, error) {
+			return domain.FlipPaymentListResponse{}, context.Canceled
+		},
+	}
+
+	svc := NewSyncService(pgRepo, syncRepo, flipClient, config.Config{
+		LookbackDays: 2,
+		FlipPageSize: 200,
+	}, fixedClock{t: wibTime(2026, 12, 16, 12, 0)})
+
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	_, err := svc.RunRollingSync(canceledCtx, domain.SyncOptions{})
+	if err == nil {
+		t.Fatal("expected error from canceled sync")
+	}
+	if !syncRepo.finishedCtxHasDeadline {
+		t.Fatal("expected FinishSyncRun to receive a context with deadline")
+	}
+	if syncRepo.finishedCtxErr != nil {
+		t.Fatalf("expected FinishSyncRun context to be active, got err=%v", syncRepo.finishedCtxErr)
+	}
+	remaining := time.Until(syncRepo.finishedCtxDeadline)
+	if remaining <= 0 || remaining > failRunTimeout {
+		t.Fatalf("expected FinishSyncRun deadline within (0, %v], got %v", failRunTimeout, remaining)
 	}
 }
