@@ -2,7 +2,6 @@ package recon
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"regexp"
 	"sort"
@@ -92,19 +91,17 @@ func (r *MySQLFlipPaymentRepository) UpsertFlipPayments(ctx context.Context, ite
 
 		var sb strings.Builder
 		sb.WriteString(`INSERT INTO pg_flip_payments (
-  id, link_id, reference_id, bill_link, bill_title,
-  sender_name, sender_bank, sender_bank_type, virtual_account_number,
+  id, link_id, reference_id, sender_bank,
   amount, status, settlement_status, created_at, completed_at,
-  settlement_date, disbursement_id, transaction_reference_number,
-  payment_url, raw_payload, first_seen_at, last_synced_at
+  settlement_date, disbursement_id, transaction_reference_number
 ) VALUES `)
 
-		args := make([]any, 0, len(chunk)*21)
+		args := make([]any, 0, len(chunk)*12)
 		for idx, item := range chunk {
 			if idx > 0 {
 				sb.WriteString(",")
 			}
-			sb.WriteString("(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+			sb.WriteString("(?,?,?,?,?,?,?,?,?,?,?,?)")
 
 			var disbPtr *string
 			if item.DisbursementID != nil {
@@ -119,25 +116,11 @@ func (r *MySQLFlipPaymentRepository) UpsertFlipPayments(ctx context.Context, ite
 				createdVal = *createdNorm
 			}
 
-			rawPayload := string(item.RawPayload)
-			if strings.TrimSpace(rawPayload) == "" {
-				b, err := json.Marshal(item)
-				if err != nil {
-					return total, fmt.Errorf("marshal raw_payload for %s: %w", item.ID, err)
-				}
-				rawPayload = string(b)
-			}
-
 			args = append(args,
 				item.ID.String(),
 				item.LinkID.String(),
 				ExtractReferenceID(item.ReferenceID, item.BillTitle),
-				NormalizeNullableStr(item.BillLink),
-				NormalizeNullableStr(item.BillTitle),
-				NormalizeNullableStr(item.SenderName),
 				NormalizeNullableStr(item.SenderBank),
-				NormalizeNullableStr(item.SenderBankType),
-				NormalizeNullableStr(item.VirtualAccountNumber),
 				int64(item.Amount),
 				item.Status,
 				NormalizeNullableStr(item.SettlementStatus),
@@ -146,10 +129,6 @@ func (r *MySQLFlipPaymentRepository) UpsertFlipPayments(ctx context.Context, ite
 				clock.NormalizeMysqlDateTime(item.SettlementDate),
 				disbPtr,
 				NormalizeNullableStr(item.TransactionReferenceNumber),
-				NormalizeNullableStr(item.PaymentURL),
-				rawPayload,
-				now,
-				now,
 			)
 		}
 
@@ -157,12 +136,7 @@ func (r *MySQLFlipPaymentRepository) UpsertFlipPayments(ctx context.Context, ite
 ON DUPLICATE KEY UPDATE
   link_id = new.link_id,
   reference_id = COALESCE(new.reference_id, pg_flip_payments.reference_id),
-  bill_link = new.bill_link,
-  bill_title = new.bill_title,
-  sender_name = new.sender_name,
   sender_bank = new.sender_bank,
-  sender_bank_type = new.sender_bank_type,
-  virtual_account_number = new.virtual_account_number,
   amount = new.amount,
   status = new.status,
   settlement_status = IF(
@@ -178,14 +152,7 @@ ON DUPLICATE KEY UPDATE
     pg_flip_payments.disbursement_id,
     COALESCE(new.disbursement_id, pg_flip_payments.disbursement_id)
   ),
-  transaction_reference_number = COALESCE(new.transaction_reference_number, pg_flip_payments.transaction_reference_number),
-  payment_url = new.payment_url,
-  raw_payload = IF(
-    pg_flip_payments.settlement_date IS NOT NULL AND new.settlement_date IS NULL,
-    pg_flip_payments.raw_payload,
-    new.raw_payload
-  ),
-  last_synced_at = new.last_synced_at`)
+  transaction_reference_number = COALESCE(new.transaction_reference_number, pg_flip_payments.transaction_reference_number)`)
 
 		if _, err := r.db.ExecContext(ctx, sb.String(), args...); err != nil {
 			return total, fmt.Errorf("upsert pg_flip_payments chunk: %w", err)
@@ -196,12 +163,10 @@ ON DUPLICATE KEY UPDATE
 	return total, nil
 }
 
-const pgFlipSelectCols = `id, link_id, reference_id, bill_link, bill_title,
-  sender_name, sender_bank, sender_bank_type, virtual_account_number,
+const pgFlipSelectCols = `id, link_id, reference_id, sender_bank,
   amount, status, settlement_status, created_at, completed_at,
   settlement_date, disbursement_id, settlement_amount, settlement_fee,
-  transaction_reference_number,
-  payment_url, raw_payload, first_seen_at, last_synced_at, late_alerted_at`
+  transaction_reference_number`
 
 // GetFlipSuccessfulForDate returns SUCCESSFUL Flip transactions completed on targetDate (WIB).
 func (r *MySQLFlipPaymentRepository) GetFlipSuccessfulForDate(ctx context.Context, targetDate string) ([]domain.PgFlipPayment, error) {
@@ -336,7 +301,7 @@ ORDER BY total_amount DESC`
 
 	samples := make([]domain.UnsettledSample, 0)
 	if sampleLimit > 0 {
-		sampleQuery := `SELECT id, link_id, reference_id, sender_bank, amount, created_at, completed_at, settlement_status, late_alerted_at
+		sampleQuery := `SELECT id, link_id, reference_id, sender_bank, amount, created_at, completed_at, settlement_status
 FROM pg_flip_payments
 WHERE ` + whereClause + `
 ORDER BY COALESCE(completed_at, created_at) ASC

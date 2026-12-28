@@ -75,11 +75,6 @@ func TestUpsertFlipPayments_PreservesSettlementGuards(t *testing.T) {
 			"998877665544332211",
 			"INV555",
 			nil,
-			"Order #INV555",
-			nil,
-			nil,
-			nil,
-			nil,
 			int64(15000),
 			"SUCCESSFUL",
 			"Pending",
@@ -88,10 +83,6 @@ func TestUpsertFlipPayments_PreservesSettlementGuards(t *testing.T) {
 			nil,
 			nil,
 			nil,
-			nil,
-			sqlmock.AnyArg(),
-			"2026-12-16 12:00:00",
-			"2026-12-16 12:00:00",
 		).
 		WillReturnResult(sqlmock.NewResult(1, 1))
 
@@ -234,8 +225,8 @@ func TestSearchFlipPaymentsByIdentifier_UsesDerivedTableAlias(t *testing.T) {
 
 	mock.ExpectQuery(`SELECT \* FROM \(.*UNION.*\) AS t`).
 		WithArgs("INV123", "INV123", "INV123", "INV123").
-		WillReturnRows(sqlmock.NewRows([]string{"id", "link_id", "amount", "status", "created_at", "raw_payload", "first_seen_at", "last_synced_at"}).
-			AddRow("PGPWF1", "99999", 10000, "SUCCESSFUL", "2026-12-15 10:00:00", "{}", "2026-12-15 10:01:00", "2026-12-15 10:01:00"))
+		WillReturnRows(sqlmock.NewRows([]string{"id", "link_id", "amount", "status", "created_at"}).
+			AddRow("PGPWF1", "99999", 10000, "SUCCESSFUL", "2026-12-15 10:00:00"))
 
 	rows, err := repo.SearchFlipPaymentsByIdentifier(context.Background(), "INV123")
 	if err != nil {
@@ -322,21 +313,21 @@ func TestSearchFlipPaymentsByIdentifiers_IncludesNumericIDsInIDLookup(t *testing
 	mock.MatchExpectationsInOrder(false)
 	repo := NewFlipPaymentRepository(db)
 
-	cols := []string{"id", "link_id", "amount", "status", "created_at", "raw_payload", "first_seen_at", "last_synced_at"}
+	cols := []string{"id", "link_id", "amount", "status", "created_at"}
 	numID := "12345678901234567"
 
 	mock.ExpectQuery(`WHERE reference_id IN \(\?\)`).
 		WithArgs("INV123").
 		WillReturnRows(sqlmock.NewRows(cols).
-			AddRow("PGPWF1", "99999", 10000, "SUCCESSFUL", "2026-12-15 09:00:00", "{}", "2026-12-15 09:01:00", "2026-12-15 09:01:00"))
+			AddRow("PGPWF1", "99999", 10000, "SUCCESSFUL", "2026-12-15 09:00:00"))
 	mock.ExpectQuery(`WHERE id IN \(\?\)`).
 		WithArgs(numID).
 		WillReturnRows(sqlmock.NewRows(cols).
-			AddRow(numID, "88888", 20000, "SUCCESSFUL", "2026-12-15 11:00:00", "{}", "2026-12-15 11:01:00", "2026-12-15 11:01:00"))
+			AddRow(numID, "88888", 20000, "SUCCESSFUL", "2026-12-15 11:00:00"))
 	mock.ExpectQuery(`WHERE link_id IN \(\?\)`).
 		WithArgs(numID).
 		WillReturnRows(sqlmock.NewRows(cols).
-			AddRow(numID, "88888", 20000, "SUCCESSFUL", "2026-12-15 11:00:00", "{}", "2026-12-15 11:01:00", "2026-12-15 11:01:00"))
+			AddRow(numID, "88888", 20000, "SUCCESSFUL", "2026-12-15 11:00:00"))
 	mock.ExpectQuery(`WHERE transaction_reference_number IN \(\?\)`).
 		WithArgs(numID).
 		WillReturnRows(sqlmock.NewRows(cols))
@@ -413,8 +404,8 @@ func TestGetUnsettledFundsBreakdown(t *testing.T) {
 			AddRow("bca", int64(3), int64(35000)))
 	mock.ExpectQuery(`FROM pg_flip_payments.*LIMIT \?`).
 		WithArgs(minPaid, 5).
-		WillReturnRows(sqlmock.NewRows([]string{"id", "link_id", "reference_id", "sender_bank", "amount", "created_at", "completed_at", "settlement_status", "late_alerted_at"}).
-			AddRow("P1", "1001", "INV1", "bca", int64(15000), "2026-12-11 10:00:00", "2026-12-11 10:01:00", "Pending", nil))
+		WillReturnRows(sqlmock.NewRows([]string{"id", "link_id", "reference_id", "sender_bank", "amount", "created_at", "completed_at", "settlement_status"}).
+			AddRow("P1", "1001", "INV1", "bca", int64(15000), "2026-12-11 10:00:00", "2026-12-11 10:01:00", "Pending"))
 
 	res, err := repo.GetUnsettledFundsBreakdown(context.Background(), "2026-12-12", &minPaid, 5)
 	if err != nil {

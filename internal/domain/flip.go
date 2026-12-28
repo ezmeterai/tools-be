@@ -129,12 +129,7 @@ type PgFlipPayment struct {
 	ID                         string  `db:"id" json:"id"`
 	LinkID                     string  `db:"link_id" json:"link_id"`
 	ReferenceID                *string `db:"reference_id" json:"reference_id"`
-	BillLink                   *string `db:"bill_link" json:"bill_link"`
-	BillTitle                  *string `db:"bill_title" json:"bill_title"`
-	SenderName                 *string `db:"sender_name" json:"sender_name"`
 	SenderBank                 *string `db:"sender_bank" json:"sender_bank"`
-	SenderBankType             *string `db:"sender_bank_type" json:"sender_bank_type"`
-	VirtualAccountNumber       *string `db:"virtual_account_number" json:"virtual_account_number"`
 	Amount                     int64   `db:"amount" json:"amount"`
 	Status                     string  `db:"status" json:"status"`
 	SettlementStatus           *string `db:"settlement_status" json:"settlement_status"`
@@ -145,11 +140,6 @@ type PgFlipPayment struct {
 	SettlementAmount           *int64  `db:"settlement_amount" json:"settlement_amount"`
 	SettlementFee              *int64  `db:"settlement_fee" json:"settlement_fee"`
 	TransactionReferenceNumber *string `db:"transaction_reference_number" json:"transaction_reference_number"`
-	PaymentURL                 *string `db:"payment_url" json:"payment_url"`
-	RawPayload                 string  `db:"raw_payload" json:"raw_payload"`
-	FirstSeenAt                string  `db:"first_seen_at" json:"first_seen_at"`
-	LastSyncedAt               string  `db:"last_synced_at" json:"last_synced_at"`
-	LateAlertedAt              *string `db:"late_alerted_at" json:"late_alerted_at"`
 }
 
 // CompactFlipPayment is the compact projection returned in search_transaction.
@@ -193,7 +183,6 @@ type UnsettledSample struct {
 	CreatedAt        string  `db:"created_at" json:"created_at"`
 	CompletedAt      *string `db:"completed_at" json:"completed_at"`
 	SettlementStatus *string `db:"settlement_status" json:"settlement_status"`
-	LateAlertedAt    *string `db:"late_alerted_at" json:"late_alerted_at"`
 }
 
 // UnsettledTotals aggregates unsettled transaction counts and amounts.
@@ -206,10 +195,10 @@ type UnsettledTotals struct {
 
 // UnsettledBreakdown combines totals, breakdowns, and samples for get_unsettled_funds.
 type UnsettledBreakdown struct {
-	Totals UnsettledTotals          `json:"totals"`
-	ByDate []UnsettledDateBreakdown `json:"by_date"`
-	ByBank []UnsettledBankBreakdown `json:"by_bank"`
-	Samples []UnsettledSample       `json:"samples"`
+	Totals  UnsettledTotals          `json:"totals"`
+	ByDate  []UnsettledDateBreakdown `json:"by_date"`
+	ByBank  []UnsettledBankBreakdown `json:"by_bank"`
+	Samples []UnsettledSample        `json:"samples"`
 }
 
 // DailySettlementDay holds daily aggregate totals from pg_flip_payments.
