@@ -1,0 +1,22 @@
+name = "ezmeterai-recon-ui"
+compatibility_date = "2026-12-29"
+pages_build_output_dir = "./dist"
+
+# Konfigurasi lokal untuk `wrangler pages dev dist`.
+# Untuk Production & Staging, atur variabel di dashboard Cloudflare Pages
+# atau lewat `wrangler pages secret put`:
+#   - ENVIRONMENT: "production" | "staging"
+#   - MCP_UPSTREAM_URL: "https://tools.ezmeterai.id" (prod) / upstream staging
+#   - CF_ACCESS_TEAM_DOMAIN: "ezmeterai.cloudflareaccess.com"
+#   - CF_ACCESS_AUD: "<AUD dari Cloudflare Access Application>"
+#   - UPSTREAM_TIMEOUT_MS: "85000"
+#   - MCP_ADMIN_SECRET: (Encrypted Secret) token ADMIN_SECRET layanan mcp-go
+#
+# Keamanan Preview:
+#   Lindungi `recon.ezmeterai.id`, `recon-staging.ezmeterai.id`, dan
+#   `*.ezmeterai-recon-ui.pages.dev` dengan policy Cloudflare Access yang sama.
+
+[vars]
+ENVIRONMENT = "development"
+MCP_UPSTREAM_URL = "http://127.0.0.1:8080"
+UPSTREAM_TIMEOUT_MS = "85000"

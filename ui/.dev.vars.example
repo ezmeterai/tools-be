@@ -1,0 +1,9 @@
+# Salin ke .dev.vars untuk `wrangler pages dev` lokal (jangan pernah commit .dev.vars)
+ENVIRONMENT=development
+MCP_UPSTREAM_URL=http://127.0.0.1:8080
+MCP_ADMIN_SECRET=replace-with-local-admin-secret
+UPSTREAM_TIMEOUT_MS=85000
+DEV_USER_EMAIL=ops-local@ezmeterai.id
+# Opsional bila ingin menguji verifikasi JWT Cloudflare Access secara lokal:
+# CF_ACCESS_TEAM_DOMAIN=ezmeterai.cloudflareaccess.com
+# CF_ACCESS_AUD=replace-with-access-app-aud

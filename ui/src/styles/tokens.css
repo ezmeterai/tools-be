@@ -1,0 +1,105 @@
+/*
+ * ezMeterai Recon — unslop design tokens
+ * Character: tenang, presisi, akuntabel
+ * World: clearing ledger & audit desk (Graphite Neutral + Deep Ledger Teal)
+ * Design discipline adapted from unslop by Damir Sokolovsky (@heydamir), CC BY 4.0.
+ */
+
+:root {
+  color-scheme: light;
+
+  /* Surfaces (Light Graphite — default) */
+  --bg-page: #fafafa;
+  --bg-sidebar: #f4f4f5;
+  --bg-card: #ffffff;
+  --bg-raised: #ececef;
+  --bg-hover: rgba(23, 23, 23, 0.04);
+
+  /* Hairlines */
+  --border-hairline: rgba(23, 23, 23, 0.08);
+  --border-strong: rgba(23, 23, 23, 0.14);
+
+  /* Text roles (3 roles only) */
+  --text-primary: #171717;
+  --text-secondary: #525252;
+  --text-muted: #666666;
+
+  /* Single accent: Deep Ledger Teal */
+  --accent: #0f5c5c;
+  --accent-hover: #0b4a4a;
+  --accent-btn-bg: #0f5c5c;
+  --accent-btn-fg: #ffffff;
+  --accent-subtle: rgba(15, 92, 92, 0.08);
+  --accent-bar-muted: #d4d4d8;
+
+  /* Toned-down semantic colors */
+  --sem-positive: #15803d;
+  --sem-positive-bg: rgba(22, 163, 74, 0.09);
+  --sem-negative: #b91c1c;
+  --sem-negative-bg: rgba(220, 38, 38, 0.08);
+  --sem-warning: #92400e;
+  --sem-warning-bg: rgba(180, 83, 9, 0.10);
+  --sem-neutral-bg: rgba(23, 23, 23, 0.05);
+
+  /* Shadows (neutral, soft, small on light) */
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.05);
+  --shadow-float: 0 8px 24px rgba(0, 0, 0, 0.06);
+  --backdrop: rgba(15, 15, 16, 0.42);
+
+  /* Typography */
+  --font-sans: 'IBM Plex Sans', ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  /* Nested radii */
+  --radius-panel: 16px;
+  --radius-card: 12px;
+  --radius-control: 8px;
+  --radius-tag: 6px;
+
+  /* Motion */
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --dur-fast: 150ms;
+  --dur-popover: 180ms;
+  --dur-drawer: 280ms;
+
+  /* Layout dimensions (4px scale) */
+  --sidebar-w: 248px;
+  --topbar-h: 56px;
+  --content-max-w: 1520px;
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+
+  --bg-sidebar: #0f0f10;
+  --bg-page: #141415;
+  --bg-card: #19191b;
+  --bg-raised: #232325;
+  --bg-hover: rgba(237, 237, 237, 0.05);
+
+  --border-hairline: rgba(237, 237, 237, 0.11);
+  --border-strong: rgba(237, 237, 237, 0.18);
+
+  --text-primary: #ededed;
+  --text-secondary: #b8b8be;
+  --text-muted: #9b9ba3;
+
+  --accent: #2dd4bf;
+  --accent-hover: #5eead4;
+  --accent-btn-bg: #ededed;
+  --accent-btn-fg: #141415;
+  --accent-subtle: rgba(45, 212, 191, 0.12);
+  --accent-bar-muted: #3a3a40;
+
+  --sem-positive: #4cc38a;
+  --sem-positive-bg: rgba(76, 195, 138, 0.12);
+  --sem-negative: #e5484d;
+  --sem-negative-bg: rgba(229, 72, 77, 0.12);
+  --sem-warning: #f59e0b;
+  --sem-warning-bg: rgba(245, 158, 11, 0.12);
+  --sem-neutral-bg: rgba(237, 237, 237, 0.07);
+
+  --shadow-sm: none;
+  --shadow-float: 0 12px 32px rgba(0, 0, 0, 0.45);
+  --backdrop: rgba(0, 0, 0, 0.65);
+}
