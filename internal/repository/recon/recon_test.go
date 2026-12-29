@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
-	"github.com/ezmeterai/mcp-go/internal/domain"
+	"github.com/ezmeterai/tools-be/internal/domain"
 	mysql "github.com/go-sql-driver/mysql"
 	"github.com/jmoiron/sqlx"
 )

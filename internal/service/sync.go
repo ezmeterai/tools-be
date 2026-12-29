@@ -7,11 +7,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ezmeterai/mcp-go/internal/config"
-	"github.com/ezmeterai/mcp-go/internal/domain"
-	"github.com/ezmeterai/mcp-go/internal/integration/flip"
-	"github.com/ezmeterai/mcp-go/internal/platform/clock"
-	"github.com/ezmeterai/mcp-go/internal/repository/recon"
+	"github.com/ezmeterai/tools-be/internal/config"
+	"github.com/ezmeterai/tools-be/internal/domain"
+	"github.com/ezmeterai/tools-be/internal/integration/flip"
+	"github.com/ezmeterai/tools-be/internal/platform/clock"
+	"github.com/ezmeterai/tools-be/internal/repository/recon"
 	"golang.org/x/sync/errgroup"
 )
 

@@ -7,10 +7,10 @@ import (
 	"os"
 	"time"
 
-	"github.com/ezmeterai/mcp-go/internal/config"
-	"github.com/ezmeterai/mcp-go/internal/integration/flip"
-	"github.com/ezmeterai/mcp-go/internal/platform/clock"
-	"github.com/ezmeterai/mcp-go/internal/platform/mysql"
+	"github.com/ezmeterai/tools-be/internal/config"
+	"github.com/ezmeterai/tools-be/internal/integration/flip"
+	"github.com/ezmeterai/tools-be/internal/platform/clock"
+	"github.com/ezmeterai/tools-be/internal/platform/mysql"
 	gomysql "github.com/go-sql-driver/mysql"
 	"github.com/jmoiron/sqlx"
 )

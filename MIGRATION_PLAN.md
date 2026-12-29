@@ -1,5 +1,7 @@
 # Blueprint Migrasi MCP Tools `flip-recon` ke Golang + MySQL (`mcp-go`)
 
+> **Catatan rename (2026-12-29):** repo ini dulu bernama `tools-mcp-go`/`mcp-go`, sekarang `ezmeterai/tools-be`; Go module `github.com/ezmeterai/tools-be`; image GHCR `ghcr.io/ezmeterai/tools-be` (tag legacy `tools-mcp-go` tetap dipublish sementara); web UI pindah ke repo `ezmeterai/tools-fe`.
+
 Dokumen ini adalah blueprint arsitektur dan rencana eksekusi menyeluruh untuk memigrasikan seluruh layanan MCP tools, sinkronisasi transaksi Flip, dan rekonsiliasi harian dari codebase TypeScript/Cloudflare Workers + D1 ([flip-recon](file:///Users/gelen/Dev/www/ezmeterai/flip-recon)) ke layanan **Golang (`mcp-go`)** dengan **MySQL 8.x** menggunakan **Go Clean Architecture** yang idiomatik (stdlib-first, `context.Context` eksplisit, repository SQL murni via `database/sql` + `sqlx`, tanpa magic ORM).
 
 > **Klarifikasi Penamaan "AGY Carbon":** Dalam ekosistem proyek ini, **AGY Carbon** merujuk pada agen/model perencana yang menyusun blueprint migrasi ini, bukan nama sebuah Go framework eksternal. Oleh karena itu, arsitektur `mcp-go` dibangun di atas standar Go Clean Architecture yang ringan, eksplisit, dan produksi-siap.

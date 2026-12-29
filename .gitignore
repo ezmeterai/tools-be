@@ -1,6 +1,6 @@
 # Binaries
 /bin/
-/mcp-go
+/tools-be
 *.exe
 *.exe~
 *.dll

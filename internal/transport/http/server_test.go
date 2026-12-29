@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/ezmeterai/mcp-go/internal/config"
-	"github.com/ezmeterai/mcp-go/internal/transport/mcp"
+	"github.com/ezmeterai/tools-be/internal/config"
+	"github.com/ezmeterai/tools-be/internal/transport/mcp"
 )
 
 func newTestHTTPHandler(adminSecret string, healthErr error) http.Handler {

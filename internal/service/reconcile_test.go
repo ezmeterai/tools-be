@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/ezmeterai/mcp-go/internal/domain"
+	"github.com/ezmeterai/tools-be/internal/domain"
 )
 
 func TestExtractNumericFlipLinkID(t *testing.T) {

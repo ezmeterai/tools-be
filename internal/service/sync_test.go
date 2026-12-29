@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ezmeterai/mcp-go/internal/config"
-	"github.com/ezmeterai/mcp-go/internal/domain"
-	"github.com/ezmeterai/mcp-go/internal/integration/flip"
+	"github.com/ezmeterai/tools-be/internal/config"
+	"github.com/ezmeterai/tools-be/internal/domain"
+	"github.com/ezmeterai/tools-be/internal/integration/flip"
 )
 
 func TestSyncService_SingleDayTodayUsesDescAndEarlyStops(t *testing.T) {

@@ -9,7 +9,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/ezmeterai/mcp-go/internal/config"
+	"github.com/ezmeterai/tools-be/internal/config"
 )
 
 const defaultEndpoint = "https://api.easywa.id/v2/send-group-async"

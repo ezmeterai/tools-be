@@ -1,4 +1,4 @@
-module github.com/ezmeterai/mcp-go
+module github.com/ezmeterai/tools-be
 
 go 1.26.0
 

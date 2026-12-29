@@ -5,7 +5,7 @@ import (
 	"errors"
 	"strings"
 
-	"github.com/ezmeterai/mcp-go/internal/domain"
+	"github.com/ezmeterai/tools-be/internal/domain"
 )
 
 // SettingsProvider loads Flip and EasyWA credentials from environment configuration.

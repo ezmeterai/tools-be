@@ -15,8 +15,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ezmeterai/mcp-go/internal/config"
-	"github.com/ezmeterai/mcp-go/internal/domain"
+	"github.com/ezmeterai/tools-be/internal/config"
+	"github.com/ezmeterai/tools-be/internal/domain"
 )
 
 var (

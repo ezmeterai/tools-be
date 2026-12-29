@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/ezmeterai/mcp-go/internal/config"
+	"github.com/ezmeterai/tools-be/internal/config"
 	"github.com/go-sql-driver/mysql"
 	"github.com/jmoiron/sqlx"
 )

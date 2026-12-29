@@ -9,8 +9,8 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/ezmeterai/mcp-go/internal/config"
-	"github.com/ezmeterai/mcp-go/internal/transport/mcp"
+	"github.com/ezmeterai/tools-be/internal/config"
+	"github.com/ezmeterai/tools-be/internal/transport/mcp"
 )
 
 const maxMCPBodyBytes = 2 * 1024 * 1024 // 2 MiB

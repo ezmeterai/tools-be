@@ -3,7 +3,7 @@ FROM golang:1.27-alpine AS builder
 
 WORKDIR /app
 
-# Install dependencies yang dibutuhkan untuk cgo jika ada (opsional, mcp-go murni Go)
+# Install dependencies yang dibutuhkan untuk cgo jika ada (opsional, tools-be murni Go)
 RUN apk add --no-cache git ca-certificates tzdata
 
 # Copy go mod and sum files

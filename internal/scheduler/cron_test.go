@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ezmeterai/mcp-go/internal/domain"
-	"github.com/ezmeterai/mcp-go/internal/platform/clock"
+	"github.com/ezmeterai/tools-be/internal/domain"
+	"github.com/ezmeterai/tools-be/internal/platform/clock"
 )
 
 type fixedClock struct {

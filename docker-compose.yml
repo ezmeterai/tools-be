@@ -35,7 +35,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    image: ghcr.io/ezmeterai/tools-mcp-go:latest
+    image: ghcr.io/ezmeterai/tools-be:latest
     container_name: mcp-go
     restart: unless-stopped
     env_file:

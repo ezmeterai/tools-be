@@ -7,9 +7,9 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/ezmeterai/mcp-go/internal/domain"
-	"github.com/ezmeterai/mcp-go/internal/platform/clock"
-	"github.com/ezmeterai/mcp-go/internal/service"
+	"github.com/ezmeterai/tools-be/internal/domain"
+	"github.com/ezmeterai/tools-be/internal/platform/clock"
+	"github.com/ezmeterai/tools-be/internal/service"
 	"golang.org/x/sync/errgroup"
 )
 

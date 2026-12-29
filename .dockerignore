@@ -15,5 +15,5 @@ tmp-*
 *.db
 *.sqlite
 bin/
-mcp-go
+tools-be
 .wrangler/

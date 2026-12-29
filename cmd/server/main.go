@@ -15,17 +15,17 @@ import (
 	"time"
 	_ "time/tzdata"
 
-	"github.com/ezmeterai/mcp-go/internal/config"
-	"github.com/ezmeterai/mcp-go/internal/integration/easywa"
-	"github.com/ezmeterai/mcp-go/internal/integration/flip"
-	"github.com/ezmeterai/mcp-go/internal/platform/clock"
-	"github.com/ezmeterai/mcp-go/internal/platform/mysql"
-	"github.com/ezmeterai/mcp-go/internal/repository/recon"
-	"github.com/ezmeterai/mcp-go/internal/repository/sys"
-	"github.com/ezmeterai/mcp-go/internal/scheduler"
-	"github.com/ezmeterai/mcp-go/internal/service"
-	httptransport "github.com/ezmeterai/mcp-go/internal/transport/http"
-	"github.com/ezmeterai/mcp-go/internal/transport/mcp"
+	"github.com/ezmeterai/tools-be/internal/config"
+	"github.com/ezmeterai/tools-be/internal/integration/easywa"
+	"github.com/ezmeterai/tools-be/internal/integration/flip"
+	"github.com/ezmeterai/tools-be/internal/platform/clock"
+	"github.com/ezmeterai/tools-be/internal/platform/mysql"
+	"github.com/ezmeterai/tools-be/internal/repository/recon"
+	"github.com/ezmeterai/tools-be/internal/repository/sys"
+	"github.com/ezmeterai/tools-be/internal/scheduler"
+	"github.com/ezmeterai/tools-be/internal/service"
+	httptransport "github.com/ezmeterai/tools-be/internal/transport/http"
+	"github.com/ezmeterai/tools-be/internal/transport/mcp"
 )
 
 type shutdownableServer interface {
